@@ -293,6 +293,7 @@
             <h2 class="text-2xl font-bold text-gray-700" data-lang="loadingTitle">載入中...</h2>
         </div>
         <div id="game-stage-container">
+            <div id="board-3d-container" class="absolute inset-0 z-10"></div>
             <div id="game-stage">
                 <img id="map-bg" alt="Game Map" draggable="false">
                 <div id="board-squares-layer" class="absolute inset-0"></div>
@@ -355,6 +356,8 @@
             </div>
             <div id="zoom-controls"
                 class="ui-element absolute right-4 top-1/2 -translate-y-1/2 flex flex-col gap-2 z-40">
+                <button id="view-mode-btn" title="切換 3D / 2D 視角"
+                    class="w-12 h-12 bg-gradient-to-br from-sky-500 to-emerald-500 text-white text-xs font-extrabold rounded-full shadow-lg hover:scale-105 active:scale-95 border-2 border-white">3D</button>
                 <button id="zoom-in"
                     class="w-12 h-12 bg-white/80 backdrop-blur text-2xl font-bold rounded-full shadow-lg hover:bg-white active:scale-95">+</button>
                 <button id="zoom-out"
@@ -507,6 +510,7 @@
     <!-- PART 4: 核心腳本 -->
     <script type="module">
         import { FIREBASE_CONFIG, DEFAULT_SFX } from "./global_config.js";
+        import { Board3D } from "./src/board3d.js";
         import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
         import { getDatabase, ref, update, onValue, onDisconnect, serverTimestamp, remove, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
@@ -517,10 +521,12 @@
         let gameState = { nickname: null, avatar: null, currentSquare: 0, score: 0, squareStates: {}, gameCompleted: false, isAnswering: false, isMoving: false, audio: { bgm: 0.5, sfx: 0.8 } };
         let audioCtx, bgmNode, sfxNode, audioBuffers = {}, bgmSource = null;
         let mapScale = 1, mapX = 0, mapY = 0, stageW = 0, stageH = 0;
+        let is3DMode = true, canToggleViewMode = true, board3d = null;
 
         const $ = (id) => document.getElementById(id);
         const dom = {
             root: $('game-engine-root'), selector: $('theme-selector'), loading: $('loading-screen'),
+            board3dContainer: $('board-3d-container'), viewModeBtn: $('view-mode-btn'),
             stage: $('game-stage'), mapBg: $('map-bg'), squaresLayer: $('board-squares-layer'), playersLayer: $('players-layer'),
             guideBubble: $('guide-bubble'), guideImg: $('guide-img'), diceBtn: $('dice-btn'),
             pInfoBar: $('player-info-bar'), pAvatarBtn: $('player-avatar-btn'), pDetails: $('player-details'), pName: $('info-name'), pScore: $('info-score'), pEditBtn: $('edit-btn'),
@@ -673,6 +679,8 @@
 
                     window.CURRENT_THEME_CONFIG = {
                         GAS_URL: config.gasUrl,
+                        MODEL_3D: config.scene3d?.model || null,
+                        SCENE_3D: config.scene3d || { mode: 'diorama25d', biome: 'diorama25d' },
                         BOARD_COORDINATES: config.coordinates.map(c => ({ top: c.top || c.t, left: c.left || c.l })),
                         ASSETS: {
                             AVATARS: config.assets.avatars || {},
@@ -763,6 +771,29 @@
             }
         }
 
+        function setViewMode(use3D) {
+            is3DMode = Boolean(use3D);
+            if (dom.board3dContainer) dom.board3dContainer.classList.toggle('hidden', !is3DMode);
+            if (dom.stage) dom.stage.classList.toggle('hidden', is3DMode);
+            if (board3d) board3d.setVisible(is3DMode);
+            if (dom.viewModeBtn) {
+                dom.viewModeBtn.textContent = is3DMode ? '3D' : '2D';
+                dom.viewModeBtn.className = is3DMode
+                    ? 'w-12 h-12 bg-gradient-to-br from-sky-500 to-emerald-500 text-white text-xs font-extrabold rounded-full shadow-lg hover:scale-105 active:scale-95 border-2 border-white'
+                    : 'w-12 h-12 bg-white/90 text-gray-700 text-xs font-extrabold rounded-full shadow-lg hover:bg-white hover:scale-105 active:scale-95 border-2 border-gray-300';
+                dom.viewModeBtn.classList.toggle('hidden', !canToggleViewMode);
+            }
+            if (is3DMode && board3d) {
+                board3d.syncTiles(gameData.map, gameState.squareStates);
+                if (gameState.nickname) {
+                    drawPlayer(false);
+                    drawShadows();
+                }
+            } else {
+                initMapStage();
+            }
+        }
+
         async function startGameEngine() {
             dom.selector.classList.add('hidden'); dom.root.classList.remove('hidden');
             dom.loading.querySelector('img').src = CURRENT_THEME_CONFIG.ASSETS.IMAGES.loadingGif;
@@ -775,6 +806,42 @@
             await fetchGameData();
 
             initMapStage();
+
+            const rawModel = CURRENT_THEME_CONFIG.MODEL_3D || CURRENT_THEME_CONFIG.SCENE_3D?.model || null;
+            const glbUrl = rawModel
+                ? (rawModel.startsWith('http') || rawModel.startsWith('data:') ? rawModel : `./modules/${CURRENT_THEME_ID}/${rawModel}`)
+                : null;
+            const scene3d = CURRENT_THEME_CONFIG.SCENE_3D || {
+                mode: glbUrl ? 'glb' : 'diorama25d',
+                biome: 'diorama25d',
+            };
+            const allow2D = scene3d.allow2D !== false;
+            const allow3D = scene3d.allow3D !== false;
+            const defaultView = scene3d.defaultView || '3d';
+            canToggleViewMode = allow2D && allow3D;
+
+            if (!allow3D) {
+                setViewMode(false);
+            } else {
+                try {
+                    board3d = new Board3D(dom.board3dContainer, {
+                        onTileClick: (idx) => { if (gameState.gameCompleted) showReview(idx); },
+                        onPlayerClick: (e, name) => showTooltip(e, name),
+                    });
+                    await board3d.loadIsland({
+                        glbUrl,
+                        mapBgUrl: CURRENT_THEME_CONFIG.ASSETS.IMAGES.mapBg,
+                        coords: CURRENT_THEME_CONFIG.BOARD_COORDINATES,
+                        mapItems: gameData.map,
+                        scene3d,
+                    });
+                    setViewMode(allow2D ? (defaultView !== '2d') : true);
+                } catch (err) {
+                    console.error("3D Island initialization failed, falling back to 2D:", err);
+                    canToggleViewMode = false;
+                    setViewMode(false);
+                }
+            }
 
             if (gameState.nickname && !gameState.isAnswering) { enterGame(); }
             else {
@@ -925,10 +992,14 @@
             if (gameState.gameCompleted || gameState.isAnswering || gameState.isMoving) return;
             gameState.isMoving = true;
             dom.diceBtn.disabled = true; playSfx('dice');
-            const diceAnim = document.createElement('div'); diceAnim.className = 'dice-anim'; dom.root.appendChild(diceAnim);
-            let steps = 1;
-            for (let i = 0; i < 10; i++) { steps = Math.floor(Math.random() * 6) + 1; diceAnim.textContent = steps; await new Promise(r => setTimeout(r, 80)); }
-            await new Promise(r => setTimeout(r, 500)); diceAnim.remove();
+            let steps = Math.floor(Math.random() * 6) + 1;
+            if (is3DMode && board3d) {
+                await board3d.rollDice3D(steps);
+            } else {
+                const diceAnim = document.createElement('div'); diceAnim.className = 'dice-anim'; dom.root.appendChild(diceAnim);
+                for (let i = 0; i < 10; i++) { steps = Math.floor(Math.random() * 6) + 1; diceAnim.textContent = steps; await new Promise(r => setTimeout(r, 80)); }
+                await new Promise(r => setTimeout(r, 500)); diceAnim.remove();
+            }
             movePlayer(steps);
         }
         async function movePlayer(steps) {
@@ -943,7 +1014,7 @@
             dom.playersLayer.querySelector('.player-piece')?.classList.add('moving');
             while (curr !== target) {
                 curr = (curr + 1) % total; if (gameData.map[curr]?.isVisible === false) continue;
-                gameState.currentSquare = curr; drawPlayer(); playSfx('move'); await new Promise(r => setTimeout(r, 300));
+                gameState.currentSquare = curr; drawPlayer(true); playSfx('move'); await new Promise(r => setTimeout(r, 300));
             }
             dom.playersLayer.querySelector('.player-piece')?.classList.remove('moving');
             saveState(); syncFirebase();
@@ -1038,27 +1109,40 @@
                 sq.onclick = () => { if (gameState.gameCompleted) showReview(i); };
                 dom.squaresLayer.appendChild(sq);
             });
+            if (board3d) board3d.syncTiles(gameData.map, gameState.squareStates);
         }
-        function drawPlayer() {
+        function drawPlayer(animateHop = false) {
             let p = dom.playersLayer.querySelector('#p-self');
             if (!p) { p = document.createElement('div'); p.id = 'p-self'; p.className = 'player-piece'; dom.playersLayer.appendChild(p); }
             p.innerHTML = `<img src="${CURRENT_THEME_CONFIG.ASSETS.AVATARS[gameState.avatar]}">`;
             const c = CURRENT_THEME_CONFIG.BOARD_COORDINATES[gameState.currentSquare]; if (c) { p.style.top = c.top; p.style.left = c.left; }
+            if (board3d && gameState.nickname) {
+                board3d.setSelfPlayer({
+                    squareIndex: gameState.currentSquare,
+                    avatarUrl: CURRENT_THEME_CONFIG.ASSETS.AVATARS[gameState.avatar],
+                    nickname: gameState.nickname,
+                    animateHop,
+                });
+            }
         }
         function drawShadows() {
             dom.playersLayer.querySelectorAll('.shadow-avatar').forEach(e => e.remove());
+            const otherPlayers = [];
             for (let pid in allPlayersData) {
                 if (pid === userId || !allPlayersData[pid].isOnline) continue;
                 const p = allPlayersData[pid], c = CURRENT_THEME_CONFIG.BOARD_COORDINATES[p.currentSquare];
+                const avatarUrl = CURRENT_THEME_CONFIG.ASSETS.AVATARS[p.avatar] || './avatar_bear.png';
+                otherPlayers.push({ currentSquare: p.currentSquare, avatarUrl, nickname: p.nickname });
                 if (c) {
                     const s = document.createElement('div'); s.className = 'shadow-avatar'; s.style.top = c.top; s.style.left = c.left;
                     const offsetX = (parseInt(pid.substr(0, 2), 36) % 20) - 10;
                     s.style.transform = `translate(-50%, -50%) translate(${offsetX}px, 20px)`;
-                    s.innerHTML = `<img src="${CURRENT_THEME_CONFIG.ASSETS.AVATARS[p.avatar] || './avatar_bear.png'}" onerror="this.src='./avatar_bear.png'">`;
+                    s.innerHTML = `<img src="${avatarUrl}" onerror="this.src='./avatar_bear.png'">`;
                     s.onclick = (e) => { e.stopPropagation(); showTooltip(e, p.nickname); };
                     dom.playersLayer.appendChild(s);
                 }
             }
+            if (board3d) board3d.syncOtherPlayers(otherPlayers);
         }
         function showGuide(text) {
             if (dom.guideBubble.dataset.busy === 'true') return;
@@ -1137,13 +1221,13 @@
         function setupEventListeners() {
             document.addEventListener('click', e => { if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume(); if (e.target.tagName === 'BUTTON' || e.target.closest('button') || e.target.classList.contains('game-square')) playSfx('click'); });
             let isDragging = false, startX, startY, lastDist = 0; const isUI = (el) => el.closest('.ui-element') || el.closest('.modal-container');
-            dom.root.addEventListener('mousedown', e => { if (!isUI(e.target)) { isDragging = true; startX = e.clientX - mapX; startY = e.clientY - mapY; dom.stage.style.cursor = 'grabbing'; } });
-            window.addEventListener('mousemove', e => { if (isDragging) { mapX = e.clientX - startX; mapY = e.clientY - startY; constrainMap(); updateMapTransform(); } });
+            dom.root.addEventListener('mousedown', e => { if (is3DMode) return; if (!isUI(e.target)) { isDragging = true; startX = e.clientX - mapX; startY = e.clientY - mapY; dom.stage.style.cursor = 'grabbing'; } });
+            window.addEventListener('mousemove', e => { if (!is3DMode && isDragging) { mapX = e.clientX - startX; mapY = e.clientY - startY; constrainMap(); updateMapTransform(); } });
             window.addEventListener('mouseup', () => { isDragging = false; dom.stage.style.cursor = 'grab'; });
-            dom.root.addEventListener('wheel', e => { if (!isUI(e.target)) { e.preventDefault(); zoomMap(e.deltaY > 0 ? 0.9 : 1.1, e.clientX, e.clientY); } }, { passive: false });
-            dom.root.addEventListener('dblclick', e => { if (!isUI(e.target)) zoomMap(mapScale > 1.5 ? 1 / mapScale * initScale() : 2, e.clientX, e.clientY); });
-            dom.root.addEventListener('touchstart', e => { if (isUI(e.target)) return; if (e.touches.length === 2) { lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); } else if (e.touches.length === 1) { isDragging = true; startX = e.touches[0].clientX - mapX; startY = e.touches[0].clientY - mapY; } });
-            dom.root.addEventListener('touchmove', e => { if (e.touches.length === 2) { const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); zoomMap(dist / lastDist, (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2); lastDist = dist; } else if (isDragging && e.touches.length === 1) { mapX = e.touches[0].clientX - startX; mapY = e.touches[0].clientY - startY; constrainMap(); updateMapTransform(); } });
+            dom.root.addEventListener('wheel', e => { if (is3DMode) return; if (!isUI(e.target)) { e.preventDefault(); zoomMap(e.deltaY > 0 ? 0.9 : 1.1, e.clientX, e.clientY); } }, { passive: false });
+            dom.root.addEventListener('dblclick', e => { if (is3DMode) return; if (!isUI(e.target)) zoomMap(mapScale > 1.5 ? 1 / mapScale * initScale() : 2, e.clientX, e.clientY); });
+            dom.root.addEventListener('touchstart', e => { if (is3DMode || isUI(e.target)) return; if (e.touches.length === 2) { lastDist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); } else if (e.touches.length === 1) { isDragging = true; startX = e.touches[0].clientX - mapX; startY = e.touches[0].clientY - mapY; } });
+            dom.root.addEventListener('touchmove', e => { if (is3DMode) return; if (e.touches.length === 2) { const dist = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY); zoomMap(dist / lastDist, (e.touches[0].clientX + e.touches[1].clientX) / 2, (e.touches[0].clientY + e.touches[1].clientY) / 2); lastDist = dist; } else if (isDragging && e.touches.length === 1) { mapX = e.touches[0].clientX - startX; mapY = e.touches[0].clientY - startY; constrainMap(); updateMapTransform(); } });
             dom.root.addEventListener('touchend', () => isDragging = false);
 
             dom.rerollBtn.onclick = () => dom.nickInput.value = getRandomNickname();
@@ -1162,9 +1246,10 @@
             dom.backMenuBtn.onclick = () => window.location.search = '';
             dom.qaCloseBtn.onclick = () => dom.qaModal.classList.add('hidden');
             dom.endReviewBtn.onclick = () => { dom.endModal.classList.add('hidden'); showGuide(UI_TEXT.guideReviewMode); };
-            dom.zoomIn.onclick = () => zoomMap(1.2, window.innerWidth / 2, window.innerHeight / 2);
-            dom.zoomOut.onclick = () => zoomMap(0.8, window.innerWidth / 2, window.innerHeight / 2);
-            dom.zoomReset.onclick = initMapStage;
+            if (dom.viewModeBtn) dom.viewModeBtn.onclick = () => { if (canToggleViewMode) setViewMode(!is3DMode); };
+            dom.zoomIn.onclick = () => (is3DMode && board3d) ? board3d.zoomIn() : zoomMap(1.2, window.innerWidth / 2, window.innerHeight / 2);
+            dom.zoomOut.onclick = () => (is3DMode && board3d) ? board3d.zoomOut() : zoomMap(0.8, window.innerWidth / 2, window.innerHeight / 2);
+            dom.zoomReset.onclick = () => (is3DMode && board3d) ? board3d.resetCamera() : initMapStage();
             dom.guideImg.onclick = () => showGuide(CURRENT_THEME_CONFIG.ASSETS.TEXT.NPC_IDLE_CHATS[Math.floor(Math.random() * CURRENT_THEME_CONFIG.ASSETS.TEXT.NPC_IDLE_CHATS.length)]);
             dom.diceBtn.onclick = rollDice; // 確保此行存在
         }

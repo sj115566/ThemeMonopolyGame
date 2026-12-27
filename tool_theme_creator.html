@@ -235,6 +235,57 @@
                             <input type="text" id="gas-url" placeholder="https://script.google.com/..."
                                 class="w-full p-3 rounded-xl input-stylish font-mono text-xs">
                         </div>
+                        <div class="md:col-span-2 bg-indigo-50/50 border border-indigo-100 rounded-2xl p-5 space-y-4">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="text-sm font-bold text-indigo-900">👁️ 視角模式設定</span>
+                                <span id="view-mode-hint" class="text-xs font-bold text-indigo-600 bg-white px-3 py-1 rounded-full border border-indigo-100">可自由切換 2D / 3D</span>
+                            </div>
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                                <label class="flex items-center gap-3 bg-white p-3 rounded-xl border border-indigo-100 cursor-pointer hover:border-indigo-300 transition-colors">
+                                    <input type="checkbox" id="allow-2d" checked onchange="onViewOptionChange('2d')" class="w-5 h-5 accent-indigo-600 rounded">
+                                    <div>
+                                        <div class="text-sm font-bold text-gray-800">🗺️ 啟用 2D 平面視角</div>
+                                        <div class="text-[11px] text-gray-500">保留傳統平面插畫地圖模式</div>
+                                    </div>
+                                </label>
+                                <label class="flex items-center gap-3 bg-white p-3 rounded-xl border border-indigo-100 cursor-pointer hover:border-indigo-300 transition-colors">
+                                    <input type="checkbox" id="allow-3d" checked onchange="onViewOptionChange('3d')" class="w-5 h-5 accent-indigo-600 rounded">
+                                    <div>
+                                        <div class="text-sm font-bold text-gray-800">🏝️ 啟用 3D 島嶼視角</div>
+                                        <div class="text-[11px] text-gray-500">立體島嶼、3D 骰子與跳躍棋子</div>
+                                    </div>
+                                </label>
+                            </div>
+                            <div id="default-view-wrap" class="space-y-1.5">
+                                <label class="text-xs font-bold text-gray-600">進入遊戲時的預設視角</label>
+                                <select id="default-view" onchange="generateAll()" class="w-full p-2.5 rounded-xl input-stylish bg-white text-sm">
+                                    <option value="3d">🏝️ 預設進入 3D 島嶼（可切換至 2D）</option>
+                                    <option value="2d">🗺️ 預設進入 2D 地圖（可切換至 3D）</option>
+                                </select>
+                            </div>
+                            <div id="scene3d-options-wrap" class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-indigo-100/80 transition-opacity">
+                                <div class="space-y-2">
+                                    <label class="text-sm font-bold text-gray-700">🏝️ 3D 島嶼場景風格</label>
+                                    <select id="scene3d-biome" onchange="generateAll()"
+                                        class="w-full p-3 rounded-xl input-stylish bg-white">
+                                        <option value="auto_lowpoly" selected>✨ 依底圖自動生成 Low-Poly 3D 島 (純 Three.js，推薦！)</option>
+                                        <option value="auto_relief">🏔️ 依底圖自動生成 3D 浮雕插畫島 (保留原圖貼圖)</option>
+                                        <option value="diorama25d">2.5D 立體桌遊浮島 (忠實保留上傳/AI地圖)</option>
+                                        <option value="tropical">🏝️ 熱帶陽光島嶼 (自動生成 3D 樹叢/陽光海面)</option>
+                                        <option value="night_forest">✨ 夜光奇幻晶洞森林 (螢火蟲 + 發光電路)</option>
+                                        <option value="space">🚀 外太空火星基地 (星空 + 雷達基地)</option>
+                                        <option value="snow">❄️ 極地冰雪世界 (飄雪 + 冰晶雪松)</option>
+                                        <option value="desert">🏜️ 金色沙漠古文明 (金字塔 + 仙人掌)</option>
+                                    </select>
+                                </div>
+                                <div class="space-y-2">
+                                    <label class="text-sm font-bold text-gray-700">選填：自訂 3D 模型 (.glb 網址或相對路徑)</label>
+                                    <input type="text" id="scene3d-model-url" oninput="generateAll()"
+                                        placeholder="留空則自動套用左側 3D 場景風格"
+                                        class="w-full p-3 rounded-xl input-stylish font-mono text-xs">
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </section>
 
@@ -330,6 +381,90 @@
                         <img id="map-preview" class="w-full min-h-[400px] object-cover"
                             src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='800' height='600'><rect width='100%' height='100%' fill='%23f1f5f9'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='20' fill='%2394a3b8'>請上傳地圖背景或輸入 AI 提示</text></svg>">
                         <div id="map-points-layer" class="absolute inset-0"></div>
+                    </div>
+
+                    <!-- 即時 3D 島嶼預覽與 AI 建構室 -->
+                    <div id="creator-3d-studio"
+                        class="mt-6 p-5 bg-gradient-to-br from-sky-50 to-indigo-50 rounded-2xl border border-indigo-100 space-y-4">
+                        <div class="flex flex-wrap items-center justify-between gap-3">
+                            <div>
+                                <h3 class="font-bold text-indigo-900 text-lg flex items-center gap-2">🏝️ 即時 3D 島嶼預覽與 AI 建構室</h3>
+                                <p class="text-xs text-gray-500">免用 Blender，直接依上方底圖像素長出純 Three.js 3D 島嶼，或讓 AI 看圖自動擺放 3D 地標。</p>
+                            </div>
+                            <div class="flex flex-wrap gap-2">
+                                <button id="btn-load-sample-map" type="button" onclick="loadSampleMapFor3D()"
+                                    class="px-3 py-2 bg-white hover:bg-indigo-50 text-indigo-700 border border-indigo-200 rounded-xl text-xs font-bold shadow-sm transition-all active:scale-95">
+                                    🗾 載入範例底圖
+                                </button>
+                                <button id="btn-refresh-3d" type="button" onclick="refresh3DPreview()"
+                                    class="px-4 py-2 bg-sky-600 hover:bg-sky-700 text-white rounded-xl text-xs font-bold shadow transition-all active:scale-95">
+                                    🔄 依底圖更新 3D 預覽
+                                </button>
+                                <button id="btn-ai-3d-blueprint" type="button" onclick="aiGenerate3DBlueprint()"
+                                    class="px-4 py-2 bg-gradient-to-r from-purple-600 to-indigo-600 hover:opacity-95 text-white rounded-xl text-xs font-bold shadow transition-all active:scale-95">
+                                    🪄 AI 看圖辨識 3D 地標與氛圍
+                                </button>
+                                <button id="btn-clear-blueprint" type="button" onclick="clear3DBlueprint()"
+                                    class="px-3 py-2 bg-white hover:bg-red-50 text-gray-600 hover:text-red-600 border border-gray-200 rounded-xl text-xs font-bold transition-all">
+                                    🗑️ 重設 3D 地標
+                                </button>
+                            </div>
+                        </div>
+
+                        <div id="creator-3d-canvas"
+                            class="relative w-full h-[380px] rounded-2xl overflow-hidden bg-sky-100 border border-indigo-200 shadow-inner">
+                            <div id="creator-3d-placeholder"
+                                class="absolute inset-0 flex flex-col items-center justify-center text-center p-6 text-indigo-400 pointer-events-none z-10">
+                                <div class="text-4xl mb-2">🏝️</div>
+                                <div class="text-sm font-bold">上傳或 AI 生成地圖底圖後，點擊「🔄 依底圖更新 3D 預覽」即可在這裡旋轉檢視 3D 島嶼</div>
+                            </div>
+                        </div>
+
+                        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 bg-white/70 p-3 rounded-xl border border-indigo-100 text-xs">
+                            <div class="flex items-center gap-2">
+                                <label class="font-bold text-gray-700 whitespace-nowrap">⛰️ 山峰高度</label>
+                                <input type="range" id="blueprint-elevation" min="0.3" max="2.2" step="0.1" value="1.0"
+                                    oninput="onBlueprintParamChange()" class="flex-grow accent-indigo-600">
+                                <span id="blueprint-elevation-val" class="font-mono text-indigo-700 font-bold w-8 text-right">1.0</span>
+                            </div>
+                            <div class="flex items-center gap-2">
+                                <label class="font-bold text-gray-700 whitespace-nowrap">✨ 環境粒子</label>
+                                <select id="blueprint-particles" onchange="onBlueprintParamChange()"
+                                    class="flex-grow p-1.5 rounded-lg border border-indigo-100 bg-white font-bold text-gray-700">
+                                    <option value="auto">自動依風格</option>
+                                    <option value="none">無粒子</option>
+                                    <option value="fireflies">螢火蟲光點</option>
+                                    <option value="snow">飄雪</option>
+                                    <option value="stars">宇宙星空</option>
+                                    <option value="sparkles">閃耀星芒</option>
+                                    <option value="dust">沙塵微粒</option>
+                                </select>
+                            </div>
+                            <label class="flex items-center gap-2 cursor-pointer font-bold text-gray-700">
+                                <input type="checkbox" id="blueprint-circuit" onchange="onBlueprintParamChange()" class="w-4 h-4 accent-indigo-600 rounded">
+                                ⚡ 啟用發光電路連線
+                            </label>
+                        </div>
+
+                        <div class="bg-white/70 p-3 rounded-xl border border-indigo-100 space-y-3">
+                            <div class="flex flex-wrap items-center gap-2 text-xs">
+                                <span class="font-bold text-indigo-900">📍 手動擺放 3D 地標：</span>
+                                <select id="add-lm-type" class="p-1.5 rounded-lg border border-indigo-200 bg-white font-bold"></select>
+                                <label class="text-gray-600 font-bold">左(X)%</label>
+                                <input type="number" id="add-lm-left" min="5" max="95" value="50"
+                                    class="w-16 p-1.5 rounded-lg border border-indigo-200 bg-white text-center font-mono">
+                                <label class="text-gray-600 font-bold">上(Y)%</label>
+                                <input type="number" id="add-lm-top" min="5" max="95" value="35"
+                                    class="w-16 p-1.5 rounded-lg border border-indigo-200 bg-white text-center font-mono">
+                                <button type="button" onclick="addManualLandmark()"
+                                    class="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold shadow-sm transition-all">
+                                    ➕ 加入地標
+                                </button>
+                            </div>
+                            <div id="blueprint-landmarks-list" class="flex flex-wrap gap-2 text-xs">
+                                <span class="text-gray-400 italic">尚未設定額外 3D 地標（可手動加入或使用 AI 看圖辨識）</span>
+                            </div>
+                        </div>
                     </div>
                 </section>
 
@@ -815,6 +950,7 @@
 
     <script type="module">
         import { FIREBASE_CONFIG } from './global_config.js';
+        import { Board3D, LANDMARK_TYPES } from './src/board3d.js';
 
         // --- Firebase 初始化 ---
         firebase.initializeApp(FIREBASE_CONFIG);
@@ -830,6 +966,8 @@
         // --- 全域變數 ---
         let currentEditingCloudId = null;
         let coordinates = [];
+        let current3DBlueprint = null;
+        let creatorBoard3D = null;
         const dom = {
             mapContainer: document.getElementById('map-preview-container'),
             mapImg: document.getElementById('map-preview'),
@@ -992,8 +1130,23 @@
                 if (val) sfxArr.push(`        "${k}": ${val}`);
             });
 
+            const allow2D = document.getElementById('allow-2d')?.checked !== false;
+            const allow3D = document.getElementById('allow-3d')?.checked !== false;
+            const defaultView = (allow2D && allow3D) ? (getVal('default-view') || '3d') : (allow3D ? '3d' : '2d');
+            const biome3d = getVal('scene3d-biome') || 'auto_lowpoly';
+            const model3dUrl = allow3D ? getVal('scene3d-model-url') : '';
+            const mode3d = model3dUrl
+                ? 'glb'
+                : (biome3d === 'auto_lowpoly' || biome3d === 'auto_relief'
+                    ? 'auto3d'
+                    : (biome3d === 'diorama25d' ? 'diorama25d' : 'biome'));
+            const modelLine = model3dUrl ? `\n    MODEL_3D: "${model3dUrl}",` : '';
+            const scene3dObj = { mode: mode3d, biome: biome3d, allow2D, allow3D, defaultView };
+            if (current3DBlueprint) scene3dObj.blueprint = current3DBlueprint;
+
             const themeJs = `window.CURRENT_THEME_CONFIG = {
-    GAS_URL: "${getVal('gas-url')}",
+    GAS_URL: "${getVal('gas-url')}",${modelLine}
+    SCENE_3D: ${JSON.stringify(scene3dObj)},
     BOARD_COORDINATES: [
 ${coStr}
     ],
@@ -1035,7 +1188,7 @@ ${sfxArr.join(',\n')}
             document.getElementById('output-list-js').value = listEntry;
         }
 
-        async function aiCall(prompt) {
+        async function aiCall(prompt, imagePart = null) {
             const apiKey = localStorage.getItem('GEMINI_API_KEY');
             const proxyUrl = localStorage.getItem('AI_PROXY_URL');
 
@@ -1048,9 +1201,9 @@ ${sfxArr.join(',\n')}
             showLoading(true, "AI 正在發想內容...");
             try {
                 let response;
-                const payload = {
-                    contents: [{ parts: [{ text: prompt + " \n\n請務必僅以純 JSON 格式回答，不要有其他解釋文字。" }] }]
-                };
+                const parts = [{ text: prompt + " \n\n請務必僅以純 JSON 格式回答，不要有其他解釋文字。" }];
+                if (imagePart) parts.push({ inlineData: imagePart });
+                const payload = { contents: [{ parts }] };
 
                 if (proxyUrl) {
                     // 使用 Worker 代理
@@ -1628,12 +1781,33 @@ ${sfxArr.join(',\n')}
                     }
                 }
 
+                const allow2D = document.getElementById('allow-2d')?.checked !== false;
+                const allow3D = document.getElementById('allow-3d')?.checked !== false;
+                const defaultView = (allow2D && allow3D) ? (getVal('default-view') || '3d') : (allow3D ? '3d' : '2d');
+                const biome3d = getVal('scene3d-biome') || 'auto_lowpoly';
+                const model3dUrl = allow3D ? getVal('scene3d-model-url') : '';
+                const mode3d = model3dUrl
+                    ? 'glb'
+                    : (biome3d === 'auto_lowpoly' || biome3d === 'auto_relief'
+                        ? 'auto3d'
+                        : (biome3d === 'diorama25d' ? 'diorama25d' : 'biome'));
+                const scene3dConfig = {
+                    mode: mode3d,
+                    biome: biome3d,
+                    allow2D,
+                    allow3D,
+                    defaultView
+                };
+                if (model3dUrl) scene3dConfig.model = model3dUrl;
+                if (current3DBlueprint) scene3dConfig.blueprint = current3DBlueprint;
+
                 // 3. 準備設定檔
                 const themeConfig = {
                     id: tid,
                     name: themeName,
                     description: getVal('theme-desc'),
                     gasUrl: getVal('gas-url'),
+                    scene3d: scene3dConfig,
                     coordinates: coordinates,
                     aiPrompts: {
                         map: document.getElementById('prompt-map').value,
@@ -1742,6 +1916,14 @@ ${sfxArr.join(',\n')}
                 setVal('theme-name', config.name);
                 setVal('theme-desc', config.description);
                 setVal('gas-url', config.gasUrl || '');
+                document.getElementById('allow-2d').checked = config.scene3d?.allow2D !== false;
+                document.getElementById('allow-3d').checked = config.scene3d?.allow3D !== false;
+                setVal('default-view', config.scene3d?.defaultView || '3d');
+                setVal('scene3d-biome', config.scene3d?.biome || 'diorama25d');
+                setVal('scene3d-model-url', config.scene3d?.model || '');
+                current3DBlueprint = config.scene3d?.blueprint || null;
+                syncBlueprintUI();
+                updateViewOptionsUI();
 
                 // 填入地圖背景與 NPC
                 setVal('img-mapBg', config.assets.images.mapBg);
@@ -1873,8 +2055,279 @@ ${sfxArr.join(',\n')}
         window.aiGeneratePrompts = aiGeneratePrompts;
         window.generateAIImage = generateAIImage;
         window.addAvatarRow = addAvatarRow;
+        function updateViewOptionsUI() {
+            const allow2DEl = document.getElementById('allow-2d');
+            const allow3DEl = document.getElementById('allow-3d');
+            if (!allow2DEl || !allow3DEl) return;
+            const allow2D = allow2DEl.checked;
+            const allow3D = allow3DEl.checked;
+
+            const defWrap = document.getElementById('default-view-wrap');
+            if (defWrap) defWrap.classList.toggle('hidden', !(allow2D && allow3D));
+
+            const optWrap = document.getElementById('scene3d-options-wrap');
+            const biomeSel = document.getElementById('scene3d-biome');
+            const modelInp = document.getElementById('scene3d-model-url');
+            if (optWrap) {
+                optWrap.classList.toggle('opacity-50', !allow3D);
+                optWrap.classList.toggle('pointer-events-none', !allow3D);
+            }
+            if (biomeSel) biomeSel.disabled = !allow3D;
+            if (modelInp) modelInp.disabled = !allow3D;
+
+            const hint = document.getElementById('view-mode-hint');
+            if (hint) {
+                if (allow2D && allow3D) hint.textContent = '可自由切換 2D / 3D';
+                else if (allow3D) hint.textContent = '固定僅使用 3D 視角';
+                else hint.textContent = '固定僅使用 2D 視角（不載入 3D 引擎）';
+            }
+        }
+
+        function onViewOptionChange(changed) {
+            const allow2DEl = document.getElementById('allow-2d');
+            const allow3DEl = document.getElementById('allow-3d');
+            if (!allow2DEl.checked && !allow3DEl.checked) {
+                if (changed === '2d') allow3DEl.checked = true;
+                else allow2DEl.checked = true;
+            }
+            updateViewOptionsUI();
+            generateAll();
+        }
+        window.onViewOptionChange = onViewOptionChange;
+
+        // --- 即時 3D 預覽與 AI 藍圖工作室 ---
+        function ensureBlueprintObj() {
+            if (!current3DBlueprint) {
+                current3DBlueprint = { elevationScale: 1.0, landmarks: [] };
+            }
+            if (!Array.isArray(current3DBlueprint.landmarks)) {
+                current3DBlueprint.landmarks = [];
+            }
+            return current3DBlueprint;
+        }
+
+        function syncBlueprintUI() {
+            const bp = current3DBlueprint || {};
+            const elev = bp.elevationScale ?? 1.0;
+            const elevEl = document.getElementById('blueprint-elevation');
+            const elevValEl = document.getElementById('blueprint-elevation-val');
+            if (elevEl) elevEl.value = elev;
+            if (elevValEl) elevValEl.textContent = Number(elev).toFixed(1);
+
+            const partEl = document.getElementById('blueprint-particles');
+            if (partEl) partEl.value = bp.particles || 'auto';
+
+            const circEl = document.getElementById('blueprint-circuit');
+            if (circEl) circEl.checked = Boolean(bp.circuitPath);
+
+            const listEl = document.getElementById('blueprint-landmarks-list');
+            if (!listEl) return;
+            const lms = bp.landmarks || [];
+            if (lms.length === 0) {
+                listEl.innerHTML = '<span class="text-gray-400 italic">尚未設定額外 3D 地標（可手動加入或使用 AI 看圖辨識）</span>';
+                return;
+            }
+            const typeMap = Object.fromEntries(LANDMARK_TYPES.map(t => [t.id, t.label]));
+            listEl.innerHTML = lms.map((lm, idx) => `
+                <span class="inline-flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 text-indigo-800 px-2.5 py-1 rounded-full font-bold">
+                    <span>${typeMap[lm.type] || lm.type}${lm.label ? ` · ${lm.label}` : ''} (${Math.round(lm.left)}%, ${Math.round(lm.top)}%)</span>
+                    <button type="button" onclick="removeLandmark(${idx})" class="text-red-500 hover:text-red-700 font-extrabold ml-1">×</button>
+                </span>
+            `).join('');
+        }
+
+        function onBlueprintParamChange() {
+            const bp = ensureBlueprintObj();
+            const elev = parseFloat(document.getElementById('blueprint-elevation')?.value || '1.0');
+            const particles = document.getElementById('blueprint-particles')?.value || 'auto';
+            const circuitPath = Boolean(document.getElementById('blueprint-circuit')?.checked);
+            bp.elevationScale = elev;
+            if (particles === 'auto') delete bp.particles;
+            else bp.particles = particles;
+            if (circuitPath) bp.circuitPath = true;
+            else delete bp.circuitPath;
+
+            const elevValEl = document.getElementById('blueprint-elevation-val');
+            if (elevValEl) elevValEl.textContent = elev.toFixed(1);
+            generateAll();
+            if (creatorBoard3D) refresh3DPreview();
+        }
+
+        function addManualLandmark() {
+            const type = document.getElementById('add-lm-type')?.value || 'castle';
+            const left = Math.max(5, Math.min(95, parseFloat(document.getElementById('add-lm-left')?.value || '50')));
+            const top = Math.max(5, Math.min(95, parseFloat(document.getElementById('add-lm-top')?.value || '35')));
+            const bp = ensureBlueprintObj();
+            bp.landmarks.push({ type, left, top, scale: 1.0 });
+            syncBlueprintUI();
+            generateAll();
+            refresh3DPreview();
+        }
+
+        function removeLandmark(idx) {
+            if (!current3DBlueprint || !Array.isArray(current3DBlueprint.landmarks)) return;
+            current3DBlueprint.landmarks.splice(idx, 1);
+            syncBlueprintUI();
+            generateAll();
+            if (creatorBoard3D) refresh3DPreview();
+        }
+
+        function clear3DBlueprint() {
+            current3DBlueprint = null;
+            syncBlueprintUI();
+            generateAll();
+            if (creatorBoard3D) refresh3DPreview();
+        }
+
+        async function refresh3DPreview() {
+            const container = document.getElementById('creator-3d-canvas');
+            const placeholder = document.getElementById('creator-3d-placeholder');
+            if (!container) return;
+
+            const mapSrc = dom.mapImg?.src || '';
+            const biome3d = getVal('scene3d-biome') || 'auto_lowpoly';
+            const model3dUrl = getVal('scene3d-model-url');
+            const mode3d = model3dUrl
+                ? 'glb'
+                : (biome3d === 'auto_lowpoly' || biome3d === 'auto_relief'
+                    ? 'auto3d'
+                    : (biome3d === 'diorama25d' ? 'diorama25d' : 'biome'));
+
+            if (!creatorBoard3D) {
+                creatorBoard3D = new Board3D(container);
+            }
+            if (placeholder) placeholder.classList.add('hidden');
+
+            const coords = coordinates.length > 0
+                ? coordinates.map(c => ({ top: c.t, left: c.l }))
+                : [
+                    { top: '70%', left: '35%' },
+                    { top: '50%', left: '42%' },
+                    { top: '30%', left: '58%' },
+                    { top: '45%', left: '68%' },
+                ];
+
+            let mapItems = coords.map((_, i) => ({ city: `第 ${i + 1} 站` }));
+            try {
+                const rawQ = document.getElementById('output-questions-json')?.value;
+                if (rawQ) {
+                    const parsed = JSON.parse(rawQ);
+                    if (Array.isArray(parsed.map) && parsed.map.length > 0) mapItems = parsed.map;
+                }
+            } catch (_) { }
+
+            const scene3d = { mode: mode3d, biome: biome3d };
+            if (current3DBlueprint) scene3d.blueprint = current3DBlueprint;
+
+            await creatorBoard3D.loadIsland({
+                glbUrl: model3dUrl || null,
+                mapBgUrl: mapSrc.startsWith('data:image/svg+xml') ? null : mapSrc,
+                coords,
+                mapItems,
+                scene3d,
+            });
+            creatorBoard3D.syncTiles(mapItems, {});
+        }
+
+        async function aiGenerate3DBlueprint() {
+            const mapSrc = dom.mapImg?.src || '';
+            if (!mapSrc || mapSrc.startsWith('data:image/svg+xml')) {
+                alert('請先在上方「方法 A 上傳圖檔」或「方法 B AI 生成地圖」放入地圖底圖，再讓 AI 看圖辨識 3D 地標！');
+                return;
+            }
+
+            let imagePart = null;
+            try {
+                const img = dom.mapImg;
+                const maxSide = 768;
+                const scale = Math.min(1, maxSide / Math.max(img.naturalWidth || 768, img.naturalHeight || 768));
+                const cw = Math.max(64, Math.round((img.naturalWidth || 512) * scale));
+                const ch = Math.max(64, Math.round((img.naturalHeight || 512) * scale));
+                const c = document.createElement('canvas');
+                c.width = cw;
+                c.height = ch;
+                const ctx = c.getContext('2d');
+                ctx.drawImage(img, 0, 0, cw, ch);
+                const dataUrl = c.toDataURL('image/jpeg', 0.85);
+                imagePart = { mimeType: 'image/jpeg', data: dataUrl.split(',')[1] };
+            } catch (err) {
+                alert('無法讀取地圖圖片像素進行 AI 辨識（可能是跨網域圖片限制）：' + err.message);
+                return;
+            }
+
+            const validIds = LANDMARK_TYPES.map(t => t.id).join(', ');
+            const themeName = getVal('theme-name') || getVal('theme-id');
+            const prompt = `你是 3D 遊戲美術總監。請仔細觀察這張「${themeName}」大富翁遊戲地圖底圖，設計一份 3D 場景藍圖 JSON：
+{
+  "surfaceStyle": "auto_lowpoly 或 auto_relief（插畫細節豐富建議 auto_relief，色塊簡潔建議 auto_lowpoly）",
+  "sky": ["#頂部天空色", "#中間色", "#地平線色"],
+  "water": "#海面顏色（若為外太空主題請填 null）",
+  "fog": "#遠景霧氣色",
+  "particles": "none | fireflies | snow | stars | sparkles | dust",
+  "circuitPath": false 或 true,
+  "elevationScale": 0.7 到 1.6 之間的數字,
+  "landmarks": [
+    { "type": "只能從 [${validIds}] 中選一個", "left": 5到95之間的數字, "top": 5到95之間的數字, "scale": 0.8到1.4, "label": "簡短中文名稱" }
+  ]
+}
+請挑出圖上最具代表性的 3 到 8 個建築、山岳或載具地標及其在圖上的百分比位置 (left, top)。`;
+
+            const res = await aiCall(prompt, imagePart);
+            if (!res) return;
+
+            const allowed = new Set(LANDMARK_TYPES.map(t => t.id));
+            const cleanLandmarks = Array.isArray(res.landmarks)
+                ? res.landmarks
+                    .filter(l => l && allowed.has(l.type))
+                    .slice(0, 10)
+                    .map(l => ({
+                        type: l.type,
+                        left: Math.max(5, Math.min(95, Number(l.left) || 50)),
+                        top: Math.max(5, Math.min(95, Number(l.top) || 50)),
+                        scale: Math.max(0.6, Math.min(1.6, Number(l.scale) || 1.0)),
+                        label: typeof l.label === 'string' ? l.label.slice(0, 10) : '',
+                    }))
+                : [];
+
+            current3DBlueprint = {
+                surfaceStyle: res.surfaceStyle === 'auto_relief' ? 'auto_relief' : 'auto_lowpoly',
+                elevationScale: Math.max(0.4, Math.min(2.0, Number(res.elevationScale) || 1.0)),
+                circuitPath: Boolean(res.circuitPath),
+                landmarks: cleanLandmarks,
+            };
+            if (Array.isArray(res.sky) && res.sky.length === 3) current3DBlueprint.sky = res.sky;
+            if (res.water === null || typeof res.water === 'string') current3DBlueprint.water = res.water;
+            if (typeof res.fog === 'string') current3DBlueprint.fog = res.fog;
+            if (['none', 'fireflies', 'snow', 'stars', 'sparkles', 'dust'].includes(res.particles)) {
+                current3DBlueprint.particles = res.particles;
+            }
+
+            setVal('scene3d-biome', current3DBlueprint.surfaceStyle);
+            syncBlueprintUI();
+            generateAll();
+            await refresh3DPreview();
+        }
+
+        function loadSampleMapFor3D() {
+            if (!dom.mapImg) return;
+            dom.mapImg.onload = () => {
+                dom.mapImg.onload = null;
+                refresh3DPreview();
+            };
+            dom.mapImg.src = './modules/formosa/img/map_background.png';
+        }
+        window.loadSampleMapFor3D = loadSampleMapFor3D;
+
+        window.refresh3DPreview = refresh3DPreview;
+        window.aiGenerate3DBlueprint = aiGenerate3DBlueprint;
+        window.clear3DBlueprint = clear3DBlueprint;
+        window.addManualLandmark = addManualLandmark;
+        window.removeLandmark = removeLandmark;
+        window.onBlueprintParamChange = onBlueprintParamChange;
+
         window.saveAISettings = saveAISettings;
         window.renderQuestionsEditor = renderQuestionsEditor;
+        window.generateAll = generateAll;
 
         // --- UI 小工具 ---
         function showLoading(show, text) {
@@ -1901,8 +2354,15 @@ ${sfxArr.join(',\n')}
                 const r = new FileReader(); r.onload = ev => {
                     dom.mapImg.src = ev.target.result;
                     coordinates = []; updatePoints(); generateAll();
+                    refresh3DPreview();
                 }; r.readAsDataURL(f);
             });
+
+            // 填入地標種類選單
+            const lmSel = document.getElementById('add-lm-type');
+            if (lmSel) {
+                lmSel.innerHTML = LANDMARK_TYPES.map(t => `<option value="${t.id}">${t.label}</option>`).join('');
+            }
 
             // 座標點擊處理
             dom.pointsLayer.addEventListener('click', e => {
@@ -1931,6 +2391,8 @@ ${sfxArr.join(',\n')}
             document.getElementById('ai-eleven-key').value = localStorage.getItem('ELEVENLABS_API_KEY') || '';
             document.getElementById('ai-proxy-url').value = localStorage.getItem('AI_PROXY_URL') || '';
 
+            syncBlueprintUI();
+            updateViewOptionsUI();
             generateAll();
         }
 

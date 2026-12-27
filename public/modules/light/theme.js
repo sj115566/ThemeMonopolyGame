@@ -1,5 +1,22 @@
 window.CURRENT_THEME_CONFIG = {
     GAS_URL: "https://script.google.com/macros/s/AKfycbxFhTGHMC4cAB0119xdhAx_m2zvip1cFSLO_jbX4CsVofGamLd1GoSPz5O2rITxXKMi/exec",
+    MODEL_3D: "models/light_island.glb",
+    SCENE_3D: {
+        mode: "glb",
+        biome: "night_forest",
+        allow2D: true,
+        allow3D: true,
+        defaultView: "3d",
+        sky: ["#0b132b", "#1c2541", "#3a506b"],
+        water: "#0f3d5e",
+        fog: "#162640",
+        sunColor: "#ffe4b5",
+        sunIntensity: 1.45,
+        ambientSky: "#7aa2d4",
+        ambientGround: "#1e1b4b",
+        particles: "fireflies",
+        circuitPath: true
+    },
     BOARD_COORDINATES: [
         { top: "85.8%", left: "30.3%" },
         { top: "85.8%", left: "47.3%" },
