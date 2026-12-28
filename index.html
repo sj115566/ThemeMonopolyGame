@@ -40,6 +40,14 @@
             touch-action: none;
         }
 
+        /* 低階裝置關閉蓋在 WebGL 畫布上方的 CSS backdrop-filter，避免每幀強制 GPU 回讀做高斯模糊 */
+        body.perf-low-fx .backdrop-blur,
+        body.perf-low-fx .backdrop-blur-sm,
+        body.perf-low-fx .backdrop-blur-md {
+            -webkit-backdrop-filter: none !important;
+            backdrop-filter: none !important;
+        }
+
         /* --- 主題選擇器 (允許捲動) --- */
         #theme-selector {
             overflow-y: auto;
@@ -266,8 +274,8 @@
             }
         }
     </style>
-  <script type="module" crossorigin src="./assets/main-BX8_eU3o.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/board3d-BvDhSQCm.js">
+  <script type="module" crossorigin src="./assets/main-Bbduvltm.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/board3d-CyoU7C68.js">
   <link rel="stylesheet" crossorigin href="./assets/main-CYl54R-t.css">
 <link rel="manifest" href="./manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="./registerSW.js"></script></head>
 
@@ -455,6 +463,20 @@
                             音效</label><span id="vol-sfx-val" class="text-sm text-gray-500">80%</span></div><input
                         type="range" id="vol-sfx" min="0" max="1" step="0.1" class="w-full">
                 </div>
+                <div id="quality-3d-row" class="hidden">
+                    <div class="flex justify-between items-center mb-2">
+                        <label for="quality-3d-select" class="font-bold">⚡ 3D 畫質</label>
+                        <span id="quality-3d-badge" class="text-xs font-bold text-sky-700 bg-sky-100 px-2 py-0.5 rounded-full">自動</span>
+                    </div>
+                    <select id="quality-3d-select"
+                        class="w-full px-3 py-2 rounded-xl border-2 border-gray-200 bg-gray-50 font-bold text-gray-700 focus:border-blue-500 outline-none">
+                        <option value="auto">自動偵測（推薦）</option>
+                        <option value="ultra-low">極致省電（舊手機）</option>
+                        <option value="low">流暢低畫質</option>
+                        <option value="medium">均衡中畫質</option>
+                        <option value="high">精緻高畫質</option>
+                    </select>
+                </div>
             </div>
             <div class="space-y-3 pt-6 border-t border-gray-200">
                 <button id="soft-reset-btn"
@@ -489,6 +511,9 @@
     </div>
     <div id="nickname-tooltip"
         class="fixed bg-black/80 text-white text-sm px-3 py-1.5 rounded-lg pointer-events-none z-[110] hidden transition-opacity">
+    </div>
+    <div id="perf-toast"
+        class="fixed top-16 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-xs md:text-sm font-bold px-4 py-2 rounded-full shadow-xl pointer-events-none z-[115] hidden opacity-0 transition-opacity duration-300 max-w-[90vw] text-center">
     </div>
 
     <!-- PART 4: 核心腳本 -->
