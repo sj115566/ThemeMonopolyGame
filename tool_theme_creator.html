@@ -171,8 +171,8 @@
             box-shadow: 0 4px 6px -1px rgba(249, 115, 22, 0.1);
         }
     </style>
-  <script type="module" crossorigin src="./assets/tool-Diban-2o.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/board3d-CyoU7C68.js">
+  <script type="module" crossorigin src="./assets/tool-BlycwDZc.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/board3d-ux64AELU.js">
   <link rel="stylesheet" crossorigin href="./assets/tool-CK4lXagv.css">
 <link rel="manifest" href="./manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="./registerSW.js"></script></head>
 
@@ -332,7 +332,7 @@
                             <div id="scene3d-options-wrap" class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-indigo-100/80 transition-opacity">
                                 <div class="space-y-2">
                                     <label class="text-sm font-bold text-gray-700">🏝️ 3D 島嶼場景風格</label>
-                                    <select id="scene3d-biome" onchange="generateAll()"
+                                    <select id="scene3d-biome" onchange="onScene3dBiomeChange()"
                                         class="w-full p-3 rounded-xl input-stylish bg-white">
                                         <option value="auto_lowpoly" selected>✨ 依底圖自動生成 Low-Poly 3D 島 (純 Three.js，推薦！)</option>
                                         <option value="auto_relief">🏔️ 依底圖自動生成 3D 浮雕插畫島 (保留原圖貼圖)</option>
@@ -444,7 +444,7 @@
                     </div>
 
                     <div id="map-preview-container" class="map-container shadow-2xl">
-                        <img id="map-preview" class="w-full min-h-[400px] object-cover"
+                        <img id="map-preview" crossorigin="anonymous" class="w-full min-h-[400px] object-cover"
                             src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='800' height='600'><rect width='100%' height='100%' fill='%23f1f5f9'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='20' fill='%2394a3b8'>請上傳地圖背景或輸入 AI 提示</text></svg>">
                         <div id="map-points-layer" class="absolute inset-0"></div>
                     </div>
@@ -510,6 +510,49 @@
                                 <input type="checkbox" id="blueprint-circuit" onchange="onBlueprintParamChange()" class="w-4 h-4 accent-indigo-600 rounded">
                                 ⚡ 啟用發光電路連線
                             </label>
+                        </div>
+
+                        <!-- 零 AI 純演算法手動微調：去背靈敏度 / 吸取海水色 / 底圖模式 -->
+                        <div id="island-tuning-panel" class="bg-white/70 p-3 rounded-xl border border-indigo-100 space-y-3 text-xs">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="font-bold text-indigo-900">🧮 零 AI 島嶼輪廓微調（純演算法，調整後即時重算並寫入匯出 / 發佈設定）</span>
+                                <span id="island-diag" class="font-mono text-[11px] text-gray-500" aria-live="polite"></span>
+                            </div>
+                            <div id="island-cors-warning" role="alert"
+                                class="hidden p-2.5 rounded-lg border-2 border-amber-500 bg-amber-50 text-amber-900 font-bold leading-relaxed"></div>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div class="flex items-center gap-2">
+                                    <label for="island-water-threshold" class="font-bold text-gray-700 whitespace-nowrap">🌊 去背靈敏度</label>
+                                    <input type="range" id="island-water-threshold" min="15" max="90" step="1" value="46"
+                                        oninput="onIslandTuningChange('threshold')" class="flex-grow accent-indigo-600"
+                                        aria-describedby="island-water-threshold-val">
+                                    <span id="island-water-threshold-val" class="font-mono text-indigo-700 font-bold w-8 text-right">46</span>
+                                </div>
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="font-bold text-gray-700 whitespace-nowrap">🎯 海水色</span>
+                                    <span id="island-water-swatch" title="自動偵測"
+                                        class="inline-block w-6 h-6 rounded-md border-2 border-gray-400" style="background:repeating-linear-gradient(45deg,#e5e7eb 0 4px,#fff 4px 8px)"></span>
+                                    <span id="island-water-swatch-label" class="font-mono text-gray-600">自動偵測</span>
+                                    <button type="button" id="btn-pick-water" onclick="toggleWaterPickMode()" aria-pressed="false"
+                                        class="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold shadow-sm transition-all">
+                                        點圖吸取
+                                    </button>
+                                    <button type="button" id="btn-clear-water" onclick="clearWaterSampleColor()"
+                                        class="px-2.5 py-1.5 bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 rounded-lg font-bold transition-all">
+                                        清除（自動）
+                                    </button>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <label for="island-crop-mode" class="font-bold text-gray-700 whitespace-nowrap">🖼️ 底圖模式</label>
+                                    <select id="island-crop-mode" onchange="onIslandTuningChange('mode')"
+                                        class="flex-grow p-1.5 rounded-lg border border-indigo-100 bg-white font-bold text-gray-700">
+                                        <option value="auto">自動偵測</option>
+                                        <option value="cutout">海島去背（切出海岸線）</option>
+                                        <option value="full_relief">滿版插畫浮雕（不切海、圓角軟邊）</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <p id="island-pick-hint" class="hidden font-bold text-indigo-700">👆 吸取模式中：請在上方地圖底圖點一下「海面」位置（再按一次「點圖吸取」可取消）。</p>
                         </div>
 
                         <div class="bg-white/70 p-3 rounded-xl border border-indigo-100 space-y-3">
