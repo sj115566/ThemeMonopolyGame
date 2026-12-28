@@ -1,9 +1,48 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 
 const DEFAULT_CAM_POS = new THREE.Vector3(0, 16.5, 16.5);
 const DEFAULT_CAM_TARGET = new THREE.Vector3(0, 0.5, 0);
+// 像素比上限：高 DPI 手機 (dpr 3) 以 1.5 倍渲染即可，fill-rate 約為 dpr 2 的 56%
+const MAX_PIXEL_RATIO = 1.5;
+const _tmpVec3 = new THREE.Vector3();
+
+/**
+ * 將 3D 棋子要站的格子索引正規化，規則與 2D drawShadows() 一致：
+ * 2D 以 BOARD_COORDINATES[currentSquare] 取座標，取不到 (undefined / 越界 / 非整數) 就不畫。
+ * 回傳 -1 代表「不顯示」。
+ */
+export function resolvePawnSquare(currentSquare, tileCount) {
+    const idx = typeof currentSquare === 'string' && currentSquare.trim() !== '' ? Number(currentSquare) : currentSquare;
+    if (typeof idx !== 'number' || !Number.isInteger(idx) || idx < 0 || idx >= tileCount) return -1;
+    return idx;
+}
+
+/**
+ * 依「材質 + 頂點屬性組成」把靜態 mesh 分組，供合併 draw call 用。
+ * 純函式 (只讀 mesh 描述)，方便在 Node 測試。
+ * meshes: [{ materialId, attributes: string[], indexed: boolean, transparent: boolean }]
+ * 回傳 Map<key, number[]> (mesh 索引)；不適合合併者 (透明、無材質) 不列入。
+ */
+export function groupMergeableMeshes(meshes) {
+    const groups = new Map();
+    meshes.forEach((m, i) => {
+        if (!m || m.materialId == null || m.transparent) return;
+        const key = `${m.materialId}|${[...m.attributes].sort().join(',')}|${m.indexed ? 'i' : 'n'}`;
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(i);
+    });
+    return groups;
+}
+
+/** 其他玩家棋子的「外觀簽章」：只有格子 / 頭像 / 暱稱改變時才需要重建 3D 棋子 (分數變動不需要)。 */
+export function otherPlayersSignature(players = [], tileCount = 0) {
+    return players
+        .map(p => `${resolvePawnSquare(p.currentSquare, tileCount)}:${p.avatarUrl || ''}:${p.nickname || ''}`)
+        .join('|');
+}
 
 export const LANDMARK_TYPES = [
     { id: 'castle', label: '🏰 城堡' },
@@ -149,6 +188,12 @@ const DICE_TARGET_ROTATIONS = {
     6: new THREE.Euler(0, 0, -Math.PI / 2),
 };
 
+const diceTextureCache = new Map();
+function getDiceTexture(num) {
+    if (!diceTextureCache.has(num)) diceTextureCache.set(num, createDiceTexture(num));
+    return diceTextureCache.get(num);
+}
+
 function createDiceTexture(num) {
     const size = 256;
     const canvas = document.createElement('canvas');
@@ -268,7 +313,16 @@ export class Board3D {
 
         this.visible = true;
         this.rafId = null;
-        this.clock = new THREE.Clock();
+        this.timer = new THREE.Timer();
+        this.timer.connect(document);
+        this._onVisibilityChange = () => {
+            if (document.hidden) this._stopLoop();
+            else if (this.visible) { this.timer.reset(); this._startLoop(); }
+        };
+        document.addEventListener('visibilitychange', this._onVisibilityChange);
+        this.otherPlayersKey = null;
+        this.pendingOtherPlayers = null;
+        this.mergeStats = null;
 
         this.tilePositions = [];
         this.tileNodes = [];
@@ -283,6 +337,7 @@ export class Board3D {
 
         this.selfPawn = null;
         this.selfSquareIndex = 0;
+        this.disposed = false;
         this.hopAnim = null;
         this.cameraEaseTarget = null;
         this.userInteracting = false;
@@ -306,12 +361,13 @@ export class Board3D {
 
         this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
         this.renderer.setSize(w, h);
-        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+        this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, MAX_PIXEL_RATIO));
         this.renderer.outputColorSpace = THREE.SRGBColorSpace;
         this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
         this.renderer.toneMappingExposure = 1.08;
         this.renderer.shadowMap.enabled = true;
-        this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+        // three r187 已移除 PCFSoftShadowMap (會自動降級並在 console 警告)，直接指定 PCFShadowMap
+        this.renderer.shadowMap.type = THREE.PCFShadowMap;
         this.renderer.domElement.style.display = 'block';
         this.renderer.domElement.style.width = '100%';
         this.renderer.domElement.style.height = '100%';
@@ -371,18 +427,24 @@ export class Board3D {
 
         const oceanGeo = new THREE.PlaneGeometry(180, 180, 56, 56);
         oceanGeo.rotateX(-Math.PI / 2);
-        const pos = oceanGeo.attributes.position;
-        this.oceanBaseXZ = new Float32Array(pos.count * 2);
-        for (let i = 0; i < pos.count; i++) {
-            this.oceanBaseXZ[i * 2] = pos.getX(i);
-            this.oceanBaseXZ[i * 2 + 1] = pos.getZ(i);
-        }
         const oceanMat = new THREE.MeshStandardMaterial({
             color: 0x229ec2,
             roughness: 0.22,
             metalness: 0.12,
             flatShading: true,
         });
+        // 海浪改在 vertex shader 計算 (與原本 CPU 版同一公式)，不再每幀改寫 3249 個頂點並重新上傳 buffer。
+        // flatShading 的法線由片段導數計算，位移後光影仍正確。
+        this.oceanUniforms = { uOceanTime: { value: 0 } };
+        oceanMat.onBeforeCompile = (shader) => {
+            shader.uniforms.uOceanTime = this.oceanUniforms.uOceanTime;
+            shader.vertexShader = 'uniform float uOceanTime;\n' + shader.vertexShader.replace(
+                '#include <begin_vertex>',
+                '#include <begin_vertex>\n' +
+                'transformed.y = sin(position.x * 0.35 + uOceanTime * 1.4) * 0.08 + cos(position.z * 0.32 - uOceanTime * 1.1) * 0.07;'
+            );
+        };
+        oceanMat.customProgramCacheKey = () => 'ocean-waves-v1';
         this.oceanMesh = new THREE.Mesh(oceanGeo, oceanMat);
         this.oceanMesh.receiveShadow = true;
         this.scene.add(this.oceanMesh);
@@ -448,7 +510,9 @@ export class Board3D {
             );
             this.raycaster.setFromCamera(ndc, this.camera);
 
-            const otherHits = this.raycaster.intersectObjects(this.othersGroup.children, true);
+            // Raycaster 不會略過 visible=false 的物件；隱藏格 (isVisible:false) 在 2D 不存在，3D 也不可點
+            const isShown = (o) => { for (let n = o; n; n = n.parent) { if (!n.visible) return false; } return true; };
+            const otherHits = this.raycaster.intersectObjects(this.othersGroup.children, true).filter(h => isShown(h.object));
             if (otherHits.length > 0) {
                 let obj = otherHits[0].object;
                 while (obj && !obj.userData?.nickname) obj = obj.parent;
@@ -458,7 +522,7 @@ export class Board3D {
                 }
             }
 
-            const tileHits = this.raycaster.intersectObjects(this.tilesGroup.children, true);
+            const tileHits = this.raycaster.intersectObjects(this.tilesGroup.children, true).filter(h => isShown(h.object));
             if (tileHits.length > 0) {
                 let obj = tileHits[0].object;
                 while (obj && obj.userData?.tileIndex === undefined) obj = obj.parent;
@@ -478,15 +542,30 @@ export class Board3D {
         this.renderer.setSize(w, h);
     }
 
+    _isCachedTexture(tex) {
+        if (!tex) return false;
+        for (const t of this.textureCache.values()) if (t === tex) return true;
+        return tex === this.dotTexture || [...diceTextureCache.values()].includes(tex);
+    }
+
+    _disposeMaterial(m) {
+        // 釋放材質自己持有的貼圖 (例如格子標籤 CanvasTexture)；共用快取貼圖 (頭像、底圖、骰子) 保留
+        for (const key of ['map', 'emissiveMap', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'alphaMap']) {
+            const tex = m[key];
+            if (tex && tex.isTexture && !this._isCachedTexture(tex)) tex.dispose();
+        }
+        m.dispose();
+    }
+
     _clearGroup(group) {
         while (group.children.length > 0) {
             const child = group.children[0];
             group.remove(child);
             child.traverse((n) => {
-                if (n.geometry) n.geometry.dispose();
+                if (n.geometry && !n.geometry.userData?.shared) n.geometry.dispose();
                 if (n.material) {
-                    if (Array.isArray(n.material)) n.material.forEach(m => m.dispose());
-                    else n.material.dispose();
+                    if (Array.isArray(n.material)) n.material.forEach(m => this._disposeMaterial(m));
+                    else this._disposeMaterial(n.material);
                 }
             });
         }
@@ -670,6 +749,7 @@ export class Board3D {
             }
         });
 
+        this.mergeStats = this._mergeStaticMeshes(root);
         this.islandGroup.add(root);
 
         for (let i = 0; i < coords.length; i++) {
@@ -681,6 +761,79 @@ export class Board3D {
                 this.tilePositions.push(new THREE.Vector3((left / 100 - 0.5) * 20, 0.55, (top / 100 - 0.5) * 20));
             }
         }
+    }
+
+    /**
+     * 把 GLB 內靜態、同材質的 mesh 合併成一個，大幅減少 draw call (含陰影 pass)。
+     * 不合併：會飄動的 Cloud_/Boat_、Tile_ 錨點、透明材質、多材質、skinned/instanced/morph、
+     * 以及負行列式 (鏡像) 變換的 mesh (合併後繞序會反，背面剔除會出錯)。
+     */
+    _mergeStaticMeshes(root) {
+        root.updateMatrixWorld(true);
+        const rootInv = new THREE.Matrix4().copy(root.matrixWorld).invert();
+        const excluded = new Set();
+        root.traverse((obj) => {
+            const isDynamicRoot = obj.name && (obj.name.startsWith('Cloud_') || obj.name.startsWith('Boat_') || obj.name.startsWith('Tile_'));
+            if (isDynamicRoot) obj.traverse((n) => excluded.add(n));
+        });
+
+        const candidates = [];
+        const keptGeometries = new Set();
+        root.traverse((obj) => {
+            if (!obj.isMesh) return;
+            // 有子節點的 mesh 不動：移除它會連帶移除未合併的子物件
+            const ok = !excluded.has(obj) && obj.children.length === 0 && !obj.isSkinnedMesh && !obj.isInstancedMesh && obj.geometry?.isBufferGeometry &&
+                !Array.isArray(obj.material) && obj.material && obj.matrixWorld.determinant() > 0 &&
+                Object.keys(obj.geometry.morphAttributes || {}).length === 0 && obj.geometry.groups.length <= 1;
+            if (ok) candidates.push(obj);
+            else if (obj.geometry) keptGeometries.add(obj.geometry);
+        });
+
+        const groups = groupMergeableMeshes(candidates.map((m) => ({
+            materialId: m.material.uuid,
+            attributes: Object.keys(m.geometry.attributes).map((k) => {
+                const at = m.geometry.attributes[k];
+                return `${k}:${at.itemSize}:${at.array?.constructor?.name}:${at.normalized ? 1 : 0}`;
+            }),
+            indexed: Boolean(m.geometry.index),
+            transparent: Boolean(m.material.transparent),
+        })));
+
+        const before = candidates.length;
+        let mergedMeshes = 0, resultMeshes = 0;
+        const consumedGeometries = new Set();
+        for (const idxList of groups.values()) {
+            if (idxList.length < 2) {
+                idxList.forEach((i) => keptGeometries.add(candidates[i].geometry));
+                continue;
+            }
+            const meshes = idxList.map((i) => candidates[i]);
+            const geos = meshes.map((m) => {
+                const g = m.geometry.clone();
+                g.applyMatrix4(new THREE.Matrix4().multiplyMatrices(rootInv, m.matrixWorld));
+                return g;
+            });
+            const merged = mergeGeometries(geos, false);
+            geos.forEach((g) => g.dispose());
+            if (!merged) {
+                meshes.forEach((m) => keptGeometries.add(m.geometry));
+                continue;
+            }
+            merged.computeBoundingSphere();
+            const mesh = new THREE.Mesh(merged, meshes[0].material);
+            mesh.name = `Merged_${meshes[0].material.name || meshes[0].material.uuid.slice(0, 8)}`;
+            mesh.castShadow = meshes.some((m) => m.castShadow);
+            mesh.receiveShadow = meshes.some((m) => m.receiveShadow);
+            for (const m of meshes) {
+                consumedGeometries.add(m.geometry);
+                m.removeFromParent();
+            }
+            root.add(mesh);
+            mergedMeshes += meshes.length;
+            resultMeshes++;
+        }
+        for (const g of consumedGeometries) if (!keptGeometries.has(g)) g.dispose();
+        return { candidates: before, mergedMeshes, mergedInto: resultMeshes };
     }
 
     async _analyzeMapImage(mapBgUrl, coords = [], blueprint = null) {
@@ -1527,7 +1680,9 @@ export class Board3D {
 
             group.add(disc, ring, star, label);
             this.tilesGroup.add(group);
-            this.tileNodes.push({ group, disc, discMat, ring, ringMat, star, label, lastKey: '' });
+            // 與 syncTiles() 的 key 相同，避免第一次同步時把 20 張標籤貼圖全部重畫一次
+            const lastKey = `${city}|default|${Boolean(mapItems[i]?.isMustHit)}`;
+            this.tileNodes.push({ group, disc, discMat, ring, ringMat, star, label, lastKey });
         }
     }
 
@@ -1589,12 +1744,30 @@ export class Board3D {
         }
     }
 
+    _pawnGeometries(scale) {
+        // 同尺寸棋子共用幾何 (標記 shared，_clearGroup 不釋放；dispose() 時統一釋放)
+        if (!this._pawnGeoCache) this._pawnGeoCache = new Map();
+        if (!this._pawnGeoCache.has(scale)) {
+            const rimGeo = new THREE.CylinderGeometry(0.32 * scale, 0.32 * scale, 0.08 * scale, 24);
+            rimGeo.rotateX(Math.PI / 2);
+            const geos = {
+                baseGeo: new THREE.CylinderGeometry(0.18 * scale, 0.28 * scale, 0.36 * scale, 14),
+                rimGeo,
+                faceGeo: new THREE.CircleGeometry(0.28 * scale, 24),
+                indGeo: new THREE.OctahedronGeometry(0.14, 0),
+            };
+            Object.values(geos).forEach((g) => { g.userData.shared = true; });
+            this._pawnGeoCache.set(scale, geos);
+        }
+        return this._pawnGeoCache.get(scale);
+    }
+
     _createPawnMesh({ isSelf = true, nickname = '' }) {
         const group = new THREE.Group();
         if (nickname) group.userData.nickname = nickname;
 
         const scale = isSelf ? 1.0 : 0.72;
-        const baseGeo = new THREE.CylinderGeometry(0.18 * scale, 0.28 * scale, 0.36 * scale, 14);
+        const { baseGeo, rimGeo, faceGeo, indGeo } = this._pawnGeometries(scale);
         const baseMat = new THREE.MeshStandardMaterial({
             color: isSelf ? 0x2563eb : 0x64748b,
             roughness: 0.4,
@@ -1608,8 +1781,6 @@ export class Board3D {
         const headGroup = new THREE.Group();
         headGroup.position.y = 0.64 * scale;
 
-        const rimGeo = new THREE.CylinderGeometry(0.32 * scale, 0.32 * scale, 0.08 * scale, 24);
-        rimGeo.rotateX(Math.PI / 2);
         const rimMat = new THREE.MeshStandardMaterial({
             color: isSelf ? 0xfacc15 : 0xe2e8f0,
             roughness: 0.35,
@@ -1619,7 +1790,6 @@ export class Board3D {
         rim.castShadow = true;
         headGroup.add(rim);
 
-        const faceGeo = new THREE.CircleGeometry(0.28 * scale, 24);
         const faceMat = new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide });
         const faceFront = new THREE.Mesh(faceGeo, faceMat);
         faceFront.position.z = 0.045 * scale;
@@ -1632,7 +1802,6 @@ export class Board3D {
 
         let indicator = null;
         if (isSelf) {
-            const indGeo = new THREE.OctahedronGeometry(0.14, 0);
             const indMat = new THREE.MeshStandardMaterial({
                 color: 0xfacc15,
                 emissive: 0xf59e0b,
@@ -1685,13 +1854,26 @@ export class Board3D {
         this.selfSquareIndex = safeIdx;
     }
 
-    async syncOtherPlayers(players = []) {
+    async syncOtherPlayers(players = [], { fallbackAvatarUrl = null } = {}) {
+        // 2D 模式下 3D 畫面不可見：先記住最新名單，切回 3D 時再建 (setVisible 會套用)
+        if (!this.visible) {
+            this.pendingOtherPlayers = { players, fallbackAvatarUrl };
+            return;
+        }
+        this.pendingOtherPlayers = null;
+        // Firebase 每次有人加分都會觸發；外觀 (格子/頭像/暱稱) 沒變就不重建 mesh
+        const key = otherPlayersSignature(players, this.tilePositions.length);
+        if (key === this.otherPlayersKey) return;
+        this.otherPlayersKey = key;
+
         this._clearGroup(this.othersGroup);
         if (this.tilePositions.length === 0 || players.length === 0) return;
 
         const bySquare = new Map();
         for (const p of players) {
-            const idx = Math.max(0, Math.min(p.currentSquare || 0, this.tilePositions.length - 1));
+            // 與 2D 相同：格子索引無效 (undefined/越界) 就不畫，而不是夾到第 0 或最後一格
+            const idx = resolvePawnSquare(p.currentSquare, this.tilePositions.length);
+            if (idx < 0) continue;
             if (!bySquare.has(idx)) bySquare.set(idx, []);
             bySquare.get(idx).push(p);
         }
@@ -1709,13 +1891,17 @@ export class Board3D {
                     basePos.z + Math.sin(ang) * radius
                 );
                 this.othersGroup.add(pawn.group);
-                if (player.avatarUrl) {
-                    this._loadTexture(player.avatarUrl).then((tex) => {
-                        if (tex && pawn.faceMat) {
-                            pawn.faceMat.map = tex;
-                            pawn.faceMat.needsUpdate = true;
-                        }
-                    });
+                const url = player.avatarUrl || fallbackAvatarUrl;
+                if (url) {
+                    // 與 2D createImg(..., FALLBACK_AVATAR_URL) 一致：頭像載入失敗改用備用圖
+                    this._loadTexture(url)
+                        .then((tex) => tex || (fallbackAvatarUrl && url !== fallbackAvatarUrl ? this._loadTexture(fallbackAvatarUrl) : null))
+                        .then((tex) => {
+                            if (tex && pawn.faceMat && pawn.group.parent) {
+                                pawn.faceMat.map = tex;
+                                pawn.faceMat.needsUpdate = true;
+                            }
+                        });
                 }
             }
         }
@@ -1723,7 +1909,7 @@ export class Board3D {
 
     async rollDice3D(finalNumber = 1) {
         const materials = DICE_FACE_NUMBERS.map((n) => new THREE.MeshStandardMaterial({
-            map: createDiceTexture(n),
+            map: getDiceTexture(n),
             roughness: 0.35,
             metalness: 0.05,
         }));
@@ -1773,10 +1959,7 @@ export class Board3D {
 
         this.fxGroup.remove(die);
         geo.dispose();
-        materials.forEach(m => {
-            if (m.map) m.map.dispose();
-            m.dispose();
-        });
+        materials.forEach(m => m.dispose()); // 骰子貼圖為模組層快取，重複使用
     }
 
     zoomIn() {
@@ -1807,24 +1990,36 @@ export class Board3D {
         this.container.style.display = this.visible ? 'block' : 'none';
         if (this.visible) {
             this._handleResize();
-            this.clock.getDelta();
+            this.timer.reset();
+            if (this.pendingOtherPlayers) {
+                const { players, fallbackAvatarUrl } = this.pendingOtherPlayers;
+                this.syncOtherPlayers(players, { fallbackAvatarUrl });
+            }
             this._startLoop();
-        } else if (this.rafId !== null) {
+        } else {
+            this._stopLoop();
+        }
+    }
+
+    _stopLoop() {
+        if (this.rafId !== null) {
             cancelAnimationFrame(this.rafId);
             this.rafId = null;
         }
     }
 
     _startLoop() {
-        if (this.rafId !== null || !this.visible) return;
-        const loop = () => {
+        if (this.rafId !== null || !this.visible || this.disposed) return;
+        if (typeof document !== 'undefined' && document.hidden) return; // 分頁隱藏時不跑，visibilitychange 會再啟動
+        const loop = (timestamp) => {
             if (!this.visible) {
                 this.rafId = null;
                 return;
             }
             this.rafId = requestAnimationFrame(loop);
-            const dt = Math.min(0.05, this.clock.getDelta());
-            const elapsed = this.clock.elapsedTime;
+            this.timer.update(timestamp);
+            const dt = Math.min(0.05, this.timer.getDelta());
+            const elapsed = this.timer.getElapsed();
             this._updateAnimations(dt, elapsed);
             this.controls.update();
             this.renderer.render(this.scene, this.camera);
@@ -1833,17 +2028,8 @@ export class Board3D {
     }
 
     _updateAnimations(dt, elapsed) {
-        if (this.oceanMesh.visible) {
-            const pos = this.oceanMesh.geometry.attributes.position;
-            for (let i = 0; i < pos.count; i++) {
-                const x = this.oceanBaseXZ[i * 2];
-                const z = this.oceanBaseXZ[i * 2 + 1];
-                const wave = Math.sin(x * 0.35 + elapsed * 1.4) * 0.08 + Math.cos(z * 0.32 - elapsed * 1.1) * 0.07;
-                pos.setY(i, wave);
-            }
-            pos.needsUpdate = true;
-            this.oceanMesh.geometry.computeVertexNormals();
-        }
+        // 海浪在 GPU 計算 (見 _initSkyAndOcean)，這裡只推進時間
+        this.oceanUniforms.uOceanTime.value = elapsed;
 
         if (this.particleSystem && this.particleConfig) {
             const pPos = this.particleSystem.geometry.attributes.position;
@@ -1897,7 +2083,7 @@ export class Board3D {
             }
             this.selfPawn.headGroup.lookAt(
                 this.camera.position.x,
-                this.selfPawn.headGroup.getWorldPosition(new THREE.Vector3()).y,
+                this.selfPawn.headGroup.getWorldPosition(_tmpVec3).y,
                 this.camera.position.z
             );
             if (this.selfPawn.indicator) {
@@ -1909,7 +2095,7 @@ export class Board3D {
         for (const child of this.othersGroup.children) {
             const head = child.children[1];
             if (head) {
-                const wy = head.getWorldPosition(new THREE.Vector3()).y;
+                const wy = head.getWorldPosition(_tmpVec3).y;
                 head.lookAt(this.camera.position.x, wy, this.camera.position.z);
             }
         }
@@ -1922,10 +2108,49 @@ export class Board3D {
         }
     }
 
+    /** 偵錯/量測用：回傳 renderer.info 與場景統計 (index.html 只在 ?debug3d=1 時掛到 window) */
+    getDebugInfo() {
+        const info = this.renderer.info;
+        let meshes = 0;
+        this.scene.traverse((o) => { if (o.isMesh || o.isSprite || o.isPoints) meshes++; });
+        return {
+            calls: info.render.calls,
+            triangles: info.render.triangles,
+            geometries: info.memory.geometries,
+            textures: info.memory.textures,
+            programs: info.programs?.length ?? null,
+            sceneDrawables: meshes,
+            pixelRatio: this.renderer.getPixelRatio(),
+            merge: this.mergeStats,
+            tiles: this.tileNodes.map((n, i) => ({
+                i,
+                visible: n.group.visible,
+                key: n.lastKey,
+                x: +n.group.position.x.toFixed(3),
+                z: +n.group.position.z.toFixed(3),
+            })),
+            selfSquare: this.selfPawn ? this.selfSquareIndex : null,
+            others: this.othersGroup.children.map((c) => c.userData.nickname),
+        };
+    }
+
     dispose() {
         this.setVisible(false);
+        this.disposed = true;
+        document.removeEventListener('visibilitychange', this._onVisibilityChange);
+        this.timer.dispose();
         this.resizeObserver.disconnect();
         this.controls.dispose();
+        for (const g of [this.islandGroup, this.tilesGroup, this.circuitsGroup, this.pawnsGroup, this.othersGroup, this.fxGroup, this.particlesGroup]) {
+            this._clearGroup(g);
+        }
+        this.selfPawn = null;
+        if (this._pawnGeoCache) {
+            for (const geos of this._pawnGeoCache.values()) Object.values(geos).forEach((g) => g.dispose());
+            this._pawnGeoCache.clear();
+        }
+        for (const tex of this.textureCache.values()) tex.dispose();
+        this.textureCache.clear();
         this.renderer.dispose();
         this.dotTexture.dispose();
         if (this.renderer.domElement.parentElement === this.container) {

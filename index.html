@@ -866,6 +866,8 @@
                         mapItems: gameData.map,
                         scene3d,
                     });
+                    // 量測/除錯用 (僅 ?debug3d=1)：renderer.info、格子/棋子狀態，供 3D↔2D 一致性比對
+                    if (new URLSearchParams(window.location.search).has('debug3d')) window.__board3d = board3d;
                     setViewMode(allow2D ? (defaultView !== '2d') : true);
                 } catch (err) {
                     console.error("3D Island initialization failed, falling back to 2D:", err);
@@ -1113,6 +1115,7 @@
             }
         }
 
+        let mapStageObserver = null;
         function initMapStage() {
             const recenter = () => {
                 const cW = dom.stage.parentElement.offsetWidth, cH = dom.stage.parentElement.offsetHeight;
@@ -1124,7 +1127,11 @@
                 updateMapTransform();
             };
             recenter();
-            new ResizeObserver(recenter).observe(dom.stage.parentElement);
+            // 只建立一次：initMapStage() 每次切回 2D / 重設縮放都會被呼叫，原本每次都 new 一個 observer (洩漏且重複 recenter)
+            if (!mapStageObserver) {
+                mapStageObserver = new ResizeObserver(() => recenter());
+                mapStageObserver.observe(dom.stage.parentElement);
+            }
         }
         function updateMapTransform() { dom.stage.style.transform = `translate(${mapX}px, ${mapY}px) scale(${mapScale})`; }
         function drawBoard() {
@@ -1173,7 +1180,7 @@
                     dom.playersLayer.appendChild(s);
                 }
             }
-            if (board3d) board3d.syncOtherPlayers(otherPlayers);
+            if (board3d) board3d.syncOtherPlayers(otherPlayers, { fallbackAvatarUrl: FALLBACK_AVATAR_URL });
         }
         function showGuide(text) {
             if (dom.guideBubble.dataset.busy === 'true') return;
