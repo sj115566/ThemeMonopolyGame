@@ -5,7 +5,15 @@ import fs from 'node:fs';
 import path from 'node:path';
 import vm from 'node:vm';
 import { fileURLToPath } from 'node:url';
-import { resolvePawnSquare, groupMergeableMeshes, otherPlayersSignature } from '../src/board3d.js';
+import {
+    resolvePawnSquare,
+    groupMergeableMeshes,
+    otherPlayersSignature,
+    detectQualityTier,
+    FramePerfMonitor,
+    QUALITY_ORDER,
+    QUALITY_PRESETS,
+} from '../src/board3d.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -48,6 +56,100 @@ test('otherPlayersSignature: 只有格子/頭像/暱稱改變才重建，分數�
     assert.equal(otherPlayersSignature(a, 20), otherPlayersSignature(b, 20));
     assert.notEqual(otherPlayersSignature(a, 20), otherPlayersSignature(c, 20));
     assert.notEqual(otherPlayersSignature(a, 20), otherPlayersSignature(a, 0), '島嶼載入後 (格數改變) 需重建');
+});
+
+test('detectQualityTier: HTC Butterfly (Adreno 320 / 2GB) 與舊機正確判定為 ultra-low', () => {
+    assert.equal(detectQualityTier({
+        deviceMemory: 2,
+        hardwareConcurrency: 4,
+        rendererString: 'Qualcomm Adreno (TM) 320',
+        viewportWidth: 360,
+        userAgent: 'Mozilla/5.0 (Linux; Android 4.4.2; HTC Butterfly)',
+    }), 'ultra-low');
+
+    // 舊版 Android Chrome 可能沒有 deviceMemory API，單靠 Adreno 320 也要判為 ultra-low
+    assert.equal(detectQualityTier({
+        rendererString: 'Adreno (TM) 320',
+        viewportWidth: 360,
+    }), 'ultra-low');
+
+    assert.equal(detectQualityTier({ rendererString: 'ARM Mali-400 MP', viewportWidth: 480 }), 'ultra-low');
+    assert.equal(detectQualityTier({ rendererString: 'PowerVR SGX 544MP', viewportWidth: 480 }), 'ultra-low');
+    assert.equal(detectQualityTier({ deviceMemory: 2, hardwareConcurrency: 8, viewportWidth: 1280 }), 'ultra-low');
+    assert.equal(detectQualityTier({ hardwareConcurrency: 2, viewportWidth: 1280 }), 'ultra-low');
+
+    // 軟體渲染 (SwiftShader) 在手機判 ultra-low、桌面判 low
+    assert.equal(detectQualityTier({ rendererString: 'ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device))', viewportWidth: 360 }), 'ultra-low');
+    assert.equal(detectQualityTier({ rendererString: 'Google SwiftShader', viewportWidth: 1440 }), 'low');
+
+    // 中階手機與高階桌機
+    assert.equal(detectQualityTier({ deviceMemory: 4, hardwareConcurrency: 4, viewportWidth: 390, userAgent: 'Android Mobile' }), 'low');
+    assert.equal(detectQualityTier({ deviceMemory: 8, hardwareConcurrency: 8, rendererString: 'Apple GPU', viewportWidth: 390, userAgent: 'iPhone' }), 'medium');
+    assert.equal(detectQualityTier({ deviceMemory: 16, hardwareConcurrency: 12, rendererString: 'NVIDIA GeForce RTX 4060', viewportWidth: 1920 }), 'high');
+
+    // 手動指定檔位優先
+    assert.equal(detectQualityTier({ override: 'high', rendererString: 'Adreno (TM) 320', deviceMemory: 2 }), 'high');
+});
+
+test('QUALITY_PRESETS: 低階與超低階設定符合舊手機安全上限', () => {
+    assert.deepEqual(QUALITY_ORDER, ['ultra-low', 'low', 'medium', 'high']);
+    for (const tier of ['ultra-low', 'low']) {
+        const p = QUALITY_PRESETS[tier];
+        assert.ok(p.maxPixelRatio <= 1.0, `${tier} pixelRatio 不可超過 1.0`);
+        assert.equal(p.shadows, false, `${tier} 必須關閉陰影`);
+        assert.equal(p.antialias, false, `${tier} 必須關閉抗鋸齒`);
+        assert.ok(p.materialMode === 'lambert' || p.materialMode === 'basic', `${tier} 應使用輕量 Lambert/Basic 著色器`);
+    }
+    const ul = QUALITY_PRESETS['ultra-low'];
+    assert.equal(ul.materialMode, 'basic');
+    assert.equal(ul.fogEnabled, false);
+    assert.equal(ul.oceanMode, 'flat');
+    assert.equal(ul.oceanSegments, 1);
+    assert.equal(ul.skyMode, 'color');
+    assert.equal(ul.particlesScale, 0);
+    assert.equal(ul.idleFps, 0);
+});
+
+test('FramePerfMonitor: 持續掉幀逐級自動降級，流暢時重置計數，最低檔仍嚴重卡頓才建議 2D', () => {
+    const mon = new FramePerfMonitor({
+        initialTier: 'high',
+        warmupFrames: 5,
+        windowSize: 4,
+        downgradeThresholdMs: 50,
+        fallbackThresholdMs: 85,
+        downgradeStrikesRequired: 2,
+        fallbackStrikesRequired: 2,
+    });
+
+    // Warmup 期間與異常單幀 (tab 切換 >500ms) 不觸發
+    for (let i = 0; i < 5; i++) assert.equal(mon.recordFrame(120), null);
+    assert.equal(mon.recordFrame(900), null);
+
+    // 1st 慢視窗 + 1st 快視窗 -> strike 應重置
+    for (let i = 0; i < 4; i++) assert.equal(mon.recordFrame(70), null);
+    for (let i = 0; i < 4; i++) assert.equal(mon.recordFrame(16), null);
+    assert.equal(mon.tier, 'high');
+
+    // 連續 2 個慢視窗 -> high 降級到 medium
+    let res = null;
+    for (let i = 0; i < 8; i++) res = mon.recordFrame(65) || res;
+    assert.equal(res?.action, 'downgrade');
+    assert.equal(res?.nextTier, 'medium');
+
+    // 繼續一路降到 low -> ultra-low
+    mon.reset('low');
+    for (let i = 0; i < 5; i++) mon.recordFrame(16);
+    res = null;
+    for (let i = 0; i < 8; i++) res = mon.recordFrame(70) || res;
+    assert.equal(res?.action, 'downgrade');
+    assert.equal(res?.nextTier, 'ultra-low');
+
+    // 在 ultra-low 連續嚴重卡頓 (>85ms) -> 建議優雅降級 2D (只觸發一次)
+    for (let i = 0; i < 5; i++) mon.recordFrame(100);
+    res = null;
+    for (let i = 0; i < 8; i++) res = mon.recordFrame(100) || res;
+    assert.equal(res?.action, 'fallback2d');
+    for (let i = 0; i < 16; i++) assert.equal(mon.recordFrame(120), null, 'fallback2d 僅觸發一次');
 });
 
 function loadThemeConfig(id) {

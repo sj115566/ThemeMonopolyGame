@@ -41,6 +41,14 @@
             touch-action: none;
         }
 
+        /* 低階裝置關閉蓋在 WebGL 畫布上方的 CSS backdrop-filter，避免每幀強制 GPU 回讀做高斯模糊 */
+        body.perf-low-fx .backdrop-blur,
+        body.perf-low-fx .backdrop-blur-sm,
+        body.perf-low-fx .backdrop-blur-md {
+            -webkit-backdrop-filter: none !important;
+            backdrop-filter: none !important;
+        }
+
         /* --- 主題選擇器 (允許捲動) --- */
         #theme-selector {
             overflow-y: auto;
@@ -453,6 +461,20 @@
                             音效</label><span id="vol-sfx-val" class="text-sm text-gray-500">80%</span></div><input
                         type="range" id="vol-sfx" min="0" max="1" step="0.1" class="w-full">
                 </div>
+                <div id="quality-3d-row" class="hidden">
+                    <div class="flex justify-between items-center mb-2">
+                        <label for="quality-3d-select" class="font-bold">⚡ 3D 畫質</label>
+                        <span id="quality-3d-badge" class="text-xs font-bold text-sky-700 bg-sky-100 px-2 py-0.5 rounded-full">自動</span>
+                    </div>
+                    <select id="quality-3d-select"
+                        class="w-full px-3 py-2 rounded-xl border-2 border-gray-200 bg-gray-50 font-bold text-gray-700 focus:border-blue-500 outline-none">
+                        <option value="auto">自動偵測（推薦）</option>
+                        <option value="ultra-low">極致省電（舊手機）</option>
+                        <option value="low">流暢低畫質</option>
+                        <option value="medium">均衡中畫質</option>
+                        <option value="high">精緻高畫質</option>
+                    </select>
+                </div>
             </div>
             <div class="space-y-3 pt-6 border-t border-gray-200">
                 <button id="soft-reset-btn"
@@ -488,11 +510,14 @@
     <div id="nickname-tooltip"
         class="fixed bg-black/80 text-white text-sm px-3 py-1.5 rounded-lg pointer-events-none z-[110] hidden transition-opacity">
     </div>
+    <div id="perf-toast"
+        class="fixed top-16 left-1/2 -translate-x-1/2 bg-slate-900/90 text-white text-xs md:text-sm font-bold px-4 py-2 rounded-full shadow-xl pointer-events-none z-[115] hidden opacity-0 transition-opacity duration-300 max-w-[90vw] text-center">
+    </div>
 
     <!-- PART 4: 核心腳本 -->
     <script type="module">
         import { FIREBASE_CONFIG, DEFAULT_SFX } from "./global_config.js";
-        import { Board3D } from "./src/board3d.js";
+        import { Board3D, QUALITY_PRESETS } from "./src/board3d.js";
         import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
         import { getDatabase, ref, update, onValue, onDisconnect, serverTimestamp, remove, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
@@ -537,8 +562,36 @@
             volBgm: $('vol-bgm'), volSfx: $('vol-sfx'), volBgmVal: $('vol-bgm-val'), volSfxVal: $('vol-sfx-val'),
             softReset: $('soft-reset-btn'), hardReset: $('hard-reset-btn'), backMenuBtn: $('back-menu-btn'),
             zoomIn: $('zoom-in'), zoomOut: $('zoom-out'), zoomReset: $('zoom-reset'), tooltip: $('nickname-tooltip'),
-            startBackBtn: $('start-back-btn')
+            startBackBtn: $('start-back-btn'),
+            perfToast: $('perf-toast'), qualityRow: $('quality-3d-row'), qualitySelect: $('quality-3d-select'), qualityBadge: $('quality-3d-badge')
         };
+
+        let perfToastTimer = null;
+        function showPerfToast(message, durationMs = 4200) {
+            if (!dom.perfToast || !message) return;
+            dom.perfToast.textContent = message;
+            dom.perfToast.classList.remove('hidden');
+            requestAnimationFrame(() => dom.perfToast.classList.remove('opacity-0'));
+            clearTimeout(perfToastTimer);
+            perfToastTimer = setTimeout(() => {
+                dom.perfToast.classList.add('opacity-0');
+                setTimeout(() => dom.perfToast.classList.add('hidden'), 320);
+            }, durationMs);
+        }
+
+        function updateQualityUI() {
+            if (!board3d || !dom.qualityRow || !dom.qualityBadge) return;
+            dom.qualityRow.classList.remove('hidden');
+            const active = board3d.getQualityTier();
+            const label = QUALITY_PRESETS[active]?.label || active;
+            dom.qualityBadge.textContent = label;
+            document.body.classList.toggle('perf-low-fx', active === 'ultra-low' || active === 'low');
+            if (dom.qualitySelect) {
+                const urlQ = new URLSearchParams(window.location.search).get('quality');
+                const saved = urlQ || localStorage.getItem('TM_3D_QUALITY') || 'auto';
+                dom.qualitySelect.value = (saved === 'auto' || QUALITY_PRESETS[saved]) ? saved : 'auto';
+            }
+        }
 
         // 新增：套用翻譯
         function applyTranslations() {
@@ -811,9 +864,40 @@
                 setViewMode(false);
             } else {
                 try {
+                    if (board3d) { board3d.dispose(); board3d = null; }
+                    const qs = new URLSearchParams(window.location.search);
+                    const urlQuality = qs.get('quality');
+                    const savedQuality = (() => { try { return localStorage.getItem('TM_3D_QUALITY'); } catch { return null; } })();
+                    const initialQuality = (urlQuality && QUALITY_PRESETS[urlQuality]) ? urlQuality
+                        : ((savedQuality && QUALITY_PRESETS[savedQuality]) ? savedQuality : 'auto');
+
                     board3d = new Board3D(dom.board3dContainer, {
+                        quality: initialQuality,
+                        allowAutoDowngrade: !urlQuality && initialQuality === 'auto',
+                        allowFallback2D: allow2D,
                         onTileClick: (idx) => { if (gameState.gameCompleted) showReview(idx); },
                         onPlayerClick: (e, name) => showTooltip(e, name),
+                        onQualityChange: ({ label, reason }) => {
+                            updateQualityUI();
+                            if (reason === 'auto-downgrade') {
+                                showPerfToast(`⚡ 已自動調整 3D 畫質為「${label}」以維持順暢`);
+                            }
+                        },
+                        onAutoFallback2D: () => {
+                            if (allow2D && is3DMode) {
+                                setViewMode(false);
+                                showPerfToast('⚡ 偵測到裝置負荷較高，已切換為流暢 2D 模式（可按右側按鈕切回）', 5500);
+                            }
+                        },
+                        onContextLost: () => {
+                            if (allow2D && is3DMode) {
+                                setViewMode(false);
+                                showPerfToast('⚠️ 3D 顯示資源暫時中斷，已自動切換為流暢 2D 模式', 5500);
+                            }
+                        },
+                        onContextRestored: () => {
+                            showPerfToast('✅ 3D 顯示已恢復，可隨時按右側按鈕切回 3D');
+                        },
                     });
                     await board3d.loadIsland({
                         glbUrl,
@@ -822,11 +906,13 @@
                         mapItems: gameData.map,
                         scene3d,
                     });
+                    updateQualityUI();
                     // 量測/除錯用 (僅 ?debug3d=1)：renderer.info、格子/棋子狀態，供 3D↔2D 一致性比對
-                    if (new URLSearchParams(window.location.search).has('debug3d')) window.__board3d = board3d;
+                    if (qs.has('debug3d')) window.__board3d = board3d;
                     setViewMode(allow2D ? (defaultView !== '2d') : true);
                 } catch (err) {
                     console.error("3D Island initialization failed, falling back to 2D:", err);
+                    if (board3d) { board3d.dispose(); board3d = null; }
                     canToggleViewMode = false;
                     setViewMode(false);
                 }
@@ -1241,6 +1327,30 @@
             dom.setCloseBtn.onclick = () => { dom.setModal.classList.add('hidden'); saveState(); };
             dom.volBgm.oninput = e => { gameState.audio.bgm = e.target.value; updateVolumes(); };
             dom.volSfx.oninput = e => { gameState.audio.sfx = e.target.value; updateVolumes(); };
+            if (dom.qualitySelect) {
+                dom.qualitySelect.onchange = (e) => {
+                    const val = e.target.value;
+                    try {
+                        if (val === 'auto') localStorage.removeItem('TM_3D_QUALITY');
+                        else localStorage.setItem('TM_3D_QUALITY', val);
+                    } catch {}
+                    if (board3d) {
+                        if (val === 'auto') {
+                            board3d.manualQuality = false;
+                            board3d.perfMonitor.allowAutoDowngrade = true;
+                            showPerfToast('⚡ 已啟用 3D 自動畫質調整');
+                        } else if (QUALITY_PRESETS[val]) {
+                            board3d.setQualityTier(val, { manual: true, reason: 'manual' });
+                            showPerfToast(`⚡ 3D 畫質已切換為「${QUALITY_PRESETS[val].label}」`);
+                        }
+                        updateQualityUI();
+                    }
+                };
+            }
+            window.addEventListener('beforeunload', () => {
+                if (board3d) { board3d.dispose(); board3d = null; }
+                if (mapStageObserver) { mapStageObserver.disconnect(); mapStageObserver = null; }
+            });
             dom.startBackBtn.onclick = () => window.location.search = '';
             dom.softReset.onclick = () => showAlert(UI_TEXT.alertSoftResetTitle, UI_TEXT.alertSoftResetMsg, () => { gameState.currentSquare = 0; gameState.score = 0; gameState.squareStates = {}; gameState.gameCompleted = false; gameState.isAnswering = false; saveState(); window.location.reload(); }, () => { });
             dom.hardReset.onclick = () => showAlert(UI_TEXT.alertHardResetTitle, UI_TEXT.alertHardResetMsg, async () => { if (playerRef) await update(playerRef, { isOnline: false }); localStorage.removeItem('TM_' + CURRENT_THEME_ID); window.location.reload(); }, () => { });
