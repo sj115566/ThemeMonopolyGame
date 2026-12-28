@@ -170,7 +170,7 @@
                     class="px-5 py-3 glass-card text-indigo-900 font-bold flex items-center gap-2 hover:bg-white transition-all">
                     ⚙️ AI 設定
                 </button>
-                <button onclick="publishToCloud()"
+                <button id="btn-publish-cloud" onclick="publishToCloud()"
                     class="bg-white/90 text-indigo-600 px-6 py-3 rounded-2xl font-bold text-lg shadow-xl flex items-center gap-2 hover:bg-white transition-all border border-indigo-200">
                     ☁️ 雲端發佈
                 </button>
@@ -184,6 +184,46 @@
                 </a>
             </div>
         </header>
+
+        <!-- 教師登入狀態列 (Google 登入 + 白名單) -->
+        <section id="auth-bar" class="glass-card bg-white/90 p-4 mb-8 space-y-3">
+            <div class="flex flex-wrap items-center gap-3">
+                <div class="flex-1 min-w-[200px]">
+                    <div id="auth-name" class="font-bold text-indigo-900 truncate">尚未登入</div>
+                    <div id="auth-email" class="text-xs text-gray-500 truncate">登入 Google 教師帳號後才能發佈、編輯或刪除雲端主題</div>
+                </div>
+                <span id="auth-role-badge" class="px-3 py-1 rounded-full text-xs font-bold bg-gray-100 text-gray-600">訪客</span>
+                <button id="btn-google-login" type="button"
+                    class="px-4 py-2 bg-white border border-gray-200 rounded-xl font-bold text-sm text-gray-700 shadow-sm hover:bg-gray-50">以 Google 登入</button>
+                <button id="btn-google-logout" type="button"
+                    class="hidden px-4 py-2 bg-gray-100 rounded-xl font-bold text-sm text-gray-600 hover:bg-gray-200">登出</button>
+            </div>
+            <div id="auth-notice" class="hidden text-sm rounded-xl px-3 py-2" role="status" aria-live="polite"></div>
+
+            <!-- 已登入但尚未開通：申請教師權限 -->
+            <form id="teacher-request-form" class="hidden border-t border-dashed border-indigo-100 pt-3 space-y-2">
+                <p id="teacher-request-status" class="text-sm text-indigo-900 font-bold"></p>
+                <div class="flex flex-wrap gap-2">
+                    <input id="req-name" type="text" maxlength="50" required placeholder="稱呼（例如：王老師）"
+                        class="flex-1 min-w-[160px] p-2 rounded-xl border border-indigo-100 bg-gray-50 text-sm outline-none focus:bg-white">
+                    <input id="req-school" type="text" maxlength="100" required placeholder="學校"
+                        class="flex-1 min-w-[160px] p-2 rounded-xl border border-indigo-100 bg-gray-50 text-sm outline-none focus:bg-white">
+                    <button id="btn-submit-request" type="submit"
+                        class="px-4 py-2 btn-primary rounded-xl font-bold text-sm shadow">送出申請</button>
+                </div>
+            </form>
+
+            <!-- 最高管理者：審核與教師管理 -->
+            <div id="admin-panel" class="hidden border-t border-dashed border-indigo-100 pt-3 space-y-3">
+                <div class="flex items-center justify-between">
+                    <h4 class="font-bold text-indigo-900 text-sm">待審核申請 (<span id="admin-pending-count">0</span>)</h4>
+                    <button id="btn-admin-refresh" type="button" class="text-xs font-bold text-indigo-600 hover:underline">重新整理</button>
+                </div>
+                <ul id="admin-pending-list" class="space-y-2 text-sm"></ul>
+                <h4 class="font-bold text-indigo-900 text-sm">已開通教師 (<span id="admin-teacher-count">0</span>)</h4>
+                <ul id="admin-teacher-list" class="space-y-2 text-sm"></ul>
+            </div>
+        </section>
 
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
             <!-- Left Side: Config -->
@@ -206,7 +246,7 @@
                                     雲端編輯模式</span>
                             </label>
                             <div class="relative group">
-                                <input type="text" id="theme-id" placeholder="例如: mars_mission"
+                                <input type="text" id="theme-id" placeholder="例如: mars_mission" maxlength="64" pattern="[A-Za-z0-9_\-]{1,64}" title="僅限英數字、底線與連字號，1~64 字"
                                     class="w-full p-3 rounded-xl input-stylish disabled:bg-gray-50 disabled:text-gray-400"
                                     value="new_adventure">
                                 <button id="btn-unlock-id" onclick="unlockThemeId()"
@@ -763,7 +803,7 @@
                         </p>
                         <p class="flex items-start gap-2">
                             <span class="font-bold text-emerald-600 whitespace-nowrap">Step 2.</span>
-                            <span><strong>雲端發佈</strong>：設計完成後，點擊頂部的 <button
+                            <span><strong>雲端發佈</strong>：請先以 Google 教師帳號登入（首次使用請在登入列送出教師權限申請，待管理者核准）。設計完成後，點擊頂部的 <button
                                     class="bg-white border border-indigo-200 text-indigo-600 px-2 py-0.5 rounded text-xs font-bold shadow-sm mx-1">☁️
                                     雲端發佈</button>，該主題即會出現在遊戲列表中，學生可直接選擇遊玩！</span>
                         </p>
@@ -1033,7 +1073,7 @@ export default {
     </div>
 
     <script type="module">
-        import { FIREBASE_CONFIG } from './global_config.js';
+        import { FIREBASE_CONFIG, ADMIN_UID } from './global_config.js';
         import { Board3D, LANDMARK_TYPES } from './src/board3d.js';
         import { escapeHtml, jsString } from './src/security.js';
 
@@ -1043,10 +1083,281 @@ export default {
         const storage = firebase.storage();
         const auth = firebase.auth();
 
-        // 匿名登入以確保雲端發佈權限 (不需要使用者介入)
-        auth.signInAnonymously().catch(err => {
-            console.error("Firebase Auth Error:", err);
+        // ===================== 教師身分 (Google 登入 + RTDB 白名單) =====================
+        // 角色：guest(未登入) / unverified(非 Google 或未驗證) / applicant(可申請) / pending(申請中) / teacher / admin
+        const authState = { user: null, role: 'guest', request: null };
+        const ROLE_BADGE = {
+            guest: ['訪客', 'bg-gray-100 text-gray-600'],
+            unverified: ['帳號不符', 'bg-red-100 text-red-700'],
+            applicant: ['未開通', 'bg-amber-100 text-amber-700'],
+            pending: ['審核中', 'bg-sky-100 text-sky-700'],
+            teacher: ['教師', 'bg-emerald-100 text-emerald-700'],
+            admin: ['最高管理者', 'bg-purple-100 text-purple-700'],
+        };
+        const googleProvider = new firebase.auth.GoogleAuthProvider();
+        googleProvider.setCustomParameters({ prompt: 'select_account' });
+
+        function isGoogleVerified(u) {
+            return !!u && !u.isAnonymous && u.emailVerified === true
+                && (u.providerData || []).some(p => p && p.providerId === 'google.com');
+        }
+        function canPublish() { return authState.role === 'teacher' || authState.role === 'admin'; }
+        // 與 database.rules.json 的 $themeId 規則一致
+        const THEME_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+        const isValidThemeId = id => typeof id === 'string' && THEME_ID_RE.test(id);
+
+        /** 將 Firebase 錯誤轉為清楚的中文提示 */
+        function friendlyError(err) {
+            const code = String(err?.code || '');
+            const msg = String(err?.message || err || '');
+            if (code === 'teacher-required') return msg;
+            if (/permission[_ ]denied/i.test(code) || /permission[_ ]denied/i.test(msg)) {
+                return '權限不足：此 Google 帳號尚未開通教師權限（或不是此資料的擁有者）。請在上方登入列申請教師權限，或聯絡管理者。';
+            }
+            if (code === 'storage/unauthorized') return '上傳被拒：只有已開通的 Google 教師帳號能上傳到自己的資料夾，且圖片需 ≤ 2MB（png/jpeg/gif/webp）、音訊需 ≤ 10MB（mp3）。';
+            if (code === 'storage/unauthenticated') return '上傳被拒：請先以 Google 教師帳號登入。';
+            if (code === 'auth/popup-blocked') return '瀏覽器封鎖了登入視窗，請允許此網站的彈出視窗後再試一次。';
+            if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') return '已取消登入。';
+            if (code === 'auth/unauthorized-domain') return '此網域尚未加入 Firebase 授權網域，請管理者到 Firebase Console → Authentication → Settings 新增。';
+            if (code === 'auth/network-request-failed') return '網路連線失敗，請稍後再試。';
+            return msg || '發生未知錯誤';
+        }
+
+        let noticeTimer = null;
+        function showAuthNotice(text, kind = 'info') {
+            const el = document.getElementById('auth-notice');
+            const styles = { info: 'bg-indigo-50 text-indigo-800', success: 'bg-emerald-50 text-emerald-800', error: 'bg-red-50 text-red-700' };
+            el.className = `text-sm rounded-xl px-3 py-2 ${styles[kind] || styles.info}`;
+            el.textContent = text;
+            clearTimeout(noticeTimer);
+            if (kind !== 'error') noticeTimer = setTimeout(() => el.classList.add('hidden'), 6000);
+        }
+
+        /** 發佈 / 刪除 / 上傳前的權限檢查 (真正的防線在 Firebase Rules) */
+        function requireTeacher() {
+            if (canPublish()) return true;
+            const why = authState.role === 'guest' ? '請先以 Google 教師帳號登入。'
+                : authState.role === 'pending' ? '您的教師權限申請審核中，核准後即可發佈。'
+                : authState.role === 'unverified' ? '請改用已驗證 Email 的 Google 帳號登入。'
+                : '此帳號尚未開通教師權限，請先在上方送出申請。';
+            showAuthNotice(why, 'error');
+            document.getElementById('cloud-themes-modal')?.classList.add('hidden');
+            document.getElementById('auth-bar').scrollIntoView({ behavior: 'smooth', block: 'start' });
+            return false;
+        }
+
+        async function resolveRole(u) {
+            if (!u) return { role: 'guest', request: null };
+            if (!isGoogleVerified(u)) return { role: 'unverified', request: null };
+            if (u.uid === ADMIN_UID) return { role: 'admin', request: null };
+            try {
+                const t = await db.ref(`teachers/${u.uid}`).get();
+                if (t.val() === true) return { role: 'teacher', request: null };
+            } catch (e) { console.warn('teachers lookup failed', e); }
+            try {
+                const r = await db.ref(`teacher_requests/${u.uid}`).get();
+                if (r.exists()) return { role: 'pending', request: r.val() };
+            } catch (e) { console.warn('teacher_requests lookup failed', e); }
+            return { role: 'applicant', request: null };
+        }
+
+        function renderAuthUI() {
+            const u = authState.user;
+            document.getElementById('auth-name').textContent = u ? (u.displayName || 'Google 使用者') : '尚未登入';
+            document.getElementById('auth-email').textContent = u ? (u.email || '') : '登入 Google 教師帳號後才能發佈、編輯或刪除雲端主題';
+            const [label, cls] = ROLE_BADGE[authState.role] || ROLE_BADGE.guest;
+            const badge = document.getElementById('auth-role-badge');
+            badge.textContent = label;
+            badge.className = `px-3 py-1 rounded-full text-xs font-bold ${cls}`;
+            document.getElementById('btn-google-login').classList.toggle('hidden', !!u);
+            document.getElementById('btn-google-logout').classList.toggle('hidden', !u);
+
+            const publishBtn = document.getElementById('btn-publish-cloud');
+            publishBtn.classList.toggle('opacity-50', !canPublish());
+            publishBtn.title = canPublish() ? '' : '需以已開通的 Google 教師帳號登入';
+
+            const form = document.getElementById('teacher-request-form');
+            const showForm = authState.role === 'applicant' || authState.role === 'pending';
+            form.classList.toggle('hidden', !showForm);
+            if (showForm) {
+                const req = authState.request;
+                const status = document.getElementById('teacher-request-status');
+                if (req) {
+                    const when = req.requestedAt ? new Date(req.requestedAt).toLocaleString() : '';
+                    status.textContent = `已送出教師權限申請（${req.name || ''}／${req.school || ''}${when ? '，' + when : ''}），等待管理者審核。可修改後重新送出。`;
+                    document.getElementById('req-name').value = req.name || '';
+                    document.getElementById('req-school').value = req.school || '';
+                    document.getElementById('btn-submit-request').textContent = '重新送出申請';
+                } else {
+                    status.textContent = '此帳號尚未開通教師權限。請填寫以下資料申請，管理者核准後即可發佈主題。';
+                    document.getElementById('btn-submit-request').textContent = '送出申請';
+                }
+            }
+
+            document.getElementById('admin-panel').classList.toggle('hidden', authState.role !== 'admin');
+            if (authState.role === 'admin') loadAdminPanel();
+            else clearAdminPanel();
+        }
+
+        /** 非管理者 / 登出時清空審核清單 DOM，避免 Email、UID 殘留在頁面中 */
+        function clearAdminPanel() {
+            document.getElementById('admin-pending-list').replaceChildren();
+            document.getElementById('admin-teacher-list').replaceChildren();
+            document.getElementById('admin-pending-count').textContent = '0';
+            document.getElementById('admin-teacher-count').textContent = '0';
+        }
+        const isStillAdmin = () => authState.role === 'admin' && auth.currentUser?.uid === ADMIN_UID;
+
+        auth.onAuthStateChanged(async (u) => {
+            authState.user = u || null;
+            // 先降為訪客並更新 UI，避免切換帳號期間沿用上一個帳號的角色
+            authState.role = 'guest';
+            authState.request = null;
+            renderAuthUI();
+            const { role, request } = await resolveRole(u);
+            if (authState.user !== (u || null)) return; // 期間已切換帳號
+            authState.role = role;
+            authState.request = request;
+            renderAuthUI();
         });
+
+        document.getElementById('btn-google-login').addEventListener('click', async () => {
+            try {
+                await auth.signInWithPopup(googleProvider);
+            } catch (err) {
+                showAuthNotice('登入失敗：' + friendlyError(err), 'error');
+            }
+        });
+        document.getElementById('btn-google-logout').addEventListener('click', async () => {
+            try { await auth.signOut(); showAuthNotice('已登出。'); }
+            catch (err) { showAuthNotice('登出失敗：' + friendlyError(err), 'error'); }
+        });
+
+        document.getElementById('teacher-request-form').addEventListener('submit', async (e) => {
+            e.preventDefault();
+            const u = auth.currentUser;
+            if (!isGoogleVerified(u)) return showAuthNotice('請先以已驗證 Email 的 Google 帳號登入。', 'error');
+            const name = document.getElementById('req-name').value.trim().slice(0, 50);
+            const school = document.getElementById('req-school').value.trim().slice(0, 100);
+            if (!name || !school) return showAuthNotice('請填寫稱呼與學校。', 'error');
+            const btn = document.getElementById('btn-submit-request');
+            btn.disabled = true;
+            try {
+                await db.ref(`teacher_requests/${u.uid}`).set({
+                    name, school, email: u.email, requestedAt: firebase.database.ServerValue.TIMESTAMP
+                });
+                const snap = await db.ref(`teacher_requests/${u.uid}`).get();
+                authState.role = 'pending';
+                authState.request = snap.val() || { name, school };
+                renderAuthUI();
+                showAuthNotice('✅ 申請已送出，請等待管理者審核。', 'success');
+            } catch (err) {
+                showAuthNotice('申請送出失敗：' + friendlyError(err), 'error');
+            } finally {
+                btn.disabled = false;
+            }
+        });
+
+        /** 兩段式確認按鈕：第一次點擊變成「確定？」，4 秒內再點一次才執行 (不使用原生 confirm) */
+        function makeConfirmButton(label, confirmLabel, cls, onConfirm) {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = `px-3 py-1 rounded-lg text-xs font-bold ${cls}`;
+            btn.textContent = label;
+            let armed = false, timer = null;
+            btn.addEventListener('click', async () => {
+                if (!armed) {
+                    armed = true; btn.textContent = confirmLabel;
+                    timer = setTimeout(() => { armed = false; btn.textContent = label; }, 4000);
+                    return;
+                }
+                clearTimeout(timer); btn.disabled = true;
+                try { await onConfirm(); } finally { btn.disabled = false; armed = false; btn.textContent = label; }
+            });
+            return btn;
+        }
+
+        function adminRow(title, subtitle, buttons) {
+            const li = document.createElement('li');
+            li.className = 'flex flex-wrap items-center gap-2 bg-indigo-50/60 rounded-xl px-3 py-2';
+            const info = document.createElement('div');
+            info.className = 'flex-1 min-w-[180px]';
+            const t = document.createElement('div'); t.className = 'font-bold text-indigo-900'; t.textContent = title;
+            const st = document.createElement('div'); st.className = 'text-[11px] text-gray-500 break-all'; st.textContent = subtitle;
+            info.append(t, st);
+            li.append(info, ...buttons);
+            return li;
+        }
+
+        async function loadAdminPanel() {
+            if (authState.role !== 'admin') return;
+            const pendingList = document.getElementById('admin-pending-list');
+            const teacherList = document.getElementById('admin-teacher-list');
+            try {
+                const [reqSnap, tSnap, pSnap] = await Promise.all([
+                    db.ref('teacher_requests').get(), db.ref('teachers').get(), db.ref('teacher_profiles').get()
+                ]);
+                if (!isStillAdmin()) { clearAdminPanel(); return; } // 讀取期間已登出或切換帳號
+                const reqs = reqSnap.val() || {};
+                const teachers = tSnap.val() || {};
+                const profiles = pSnap.val() || {};
+
+                pendingList.replaceChildren();
+                const reqIds = Object.keys(reqs);
+                document.getElementById('admin-pending-count').textContent = String(reqIds.length);
+                if (reqIds.length === 0) {
+                    const li = document.createElement('li'); li.className = 'text-gray-400 italic'; li.textContent = '目前沒有待審核申請';
+                    pendingList.appendChild(li);
+                }
+                reqIds.forEach(uid => {
+                    const r = reqs[uid] || {};
+                    const approve = makeConfirmButton('核准', '確定核准？', 'bg-emerald-600 text-white', async () => {
+                        try {
+                            await db.ref().update({
+                                [`teachers/${uid}`]: true,
+                                [`teacher_profiles/${uid}`]: {
+                                    name: String(r.name || ''), school: String(r.school || ''), email: String(r.email || ''),
+                                    approvedAt: firebase.database.ServerValue.TIMESTAMP
+                                },
+                                [`teacher_requests/${uid}`]: null,
+                            });
+                            showAuthNotice(`✅ 已核准 ${r.name || uid}`, 'success');
+                        } catch (err) { showAuthNotice('核准失敗：' + friendlyError(err), 'error'); }
+                        loadAdminPanel();
+                    });
+                    const reject = makeConfirmButton('拒絕', '確定拒絕？', 'bg-red-50 text-red-600', async () => {
+                        try {
+                            await db.ref(`teacher_requests/${uid}`).remove();
+                            showAuthNotice(`已拒絕 ${r.name || uid} 的申請`, 'info');
+                        } catch (err) { showAuthNotice('拒絕失敗：' + friendlyError(err), 'error'); }
+                        loadAdminPanel();
+                    });
+                    pendingList.appendChild(adminRow(`${r.name || '(未填)'}／${r.school || '(未填)'}`, `${r.email || ''} · UID ${uid}`, [approve, reject]));
+                });
+
+                teacherList.replaceChildren();
+                const tIds = Object.keys(teachers).filter(uid => teachers[uid] === true);
+                document.getElementById('admin-teacher-count').textContent = String(tIds.length);
+                if (tIds.length === 0) {
+                    const li = document.createElement('li'); li.className = 'text-gray-400 italic'; li.textContent = '尚未開通任何教師';
+                    teacherList.appendChild(li);
+                }
+                tIds.forEach(uid => {
+                    const p = profiles[uid] || {};
+                    const suspend = makeConfirmButton('停權', '確定停權？', 'bg-red-50 text-red-600', async () => {
+                        try {
+                            await db.ref().update({ [`teachers/${uid}`]: null, [`teacher_profiles/${uid}`]: null });
+                            showAuthNotice(`已停權 ${p.name || uid}`, 'info');
+                        } catch (err) { showAuthNotice('停權失敗：' + friendlyError(err), 'error'); }
+                        loadAdminPanel();
+                    });
+                    teacherList.appendChild(adminRow(`${p.name || '(無資料)'}${p.school ? '／' + p.school : ''}`, `${p.email || ''} · UID ${uid}`, [suspend]));
+                });
+            } catch (err) {
+                showAuthNotice('讀取審核清單失敗：' + friendlyError(err), 'error');
+            }
+        }
+        document.getElementById('btn-admin-refresh').addEventListener('click', loadAdminPanel);
 
         // --- 全域變數 ---
         let currentEditingCloudId = null;
@@ -1674,6 +1985,8 @@ ${sfxArr.join(',\n')}
         }
 
         async function generateAISFX(inputId, defaultText) {
+            // 生成結果需上傳到教師自己的 Storage 資料夾：先檢查權限，避免白白消耗 AI 額度
+            if (!requireTeacher()) return;
             const apiKey = localStorage.getItem('ELEVENLABS_API_KEY');
             const proxyUrl = localStorage.getItem('AI_PROXY_URL');
 
@@ -1730,13 +2043,15 @@ ${sfxArr.join(',\n')}
                 generateAll();
             } catch (err) {
                 console.error("SFX Generation Error:", err);
-                alert("❌ 音效生成失敗：" + err.message);
+                showAuthNotice("❌ 音效生成失敗：" + friendlyError(err), 'error');
             } finally {
                 showLoading(false);
             }
         }
 
         async function generateAIMusic(inputId, defaultText) {
+            // 生成結果需上傳到教師自己的 Storage 資料夾：先檢查權限，避免白白消耗 AI 額度
+            if (!requireTeacher()) return;
             const apiKey = localStorage.getItem('ELEVENLABS_API_KEY');
             const proxyUrl = localStorage.getItem('AI_PROXY_URL');
 
@@ -1792,7 +2107,7 @@ ${sfxArr.join(',\n')}
                 generateAll();
             } catch (err) {
                 console.error("Music Generation Error:", err);
-                alert("❌ 音樂生成失敗：" + err.message);
+                showAuthNotice("❌ 音樂生成失敗：" + friendlyError(err), 'error');
             } finally {
                 showLoading(false);
             }
@@ -1803,8 +2118,23 @@ ${sfxArr.join(',\n')}
         window.generateAIMusic = generateAIMusic;
 
         // --- Firebase Helper ---
+        // Storage 上傳限制 (與 storage.rules 一致)
+        const UPLOAD_LIMITS = [
+            { re: /^image\/(png|jpeg|gif|webp)$/, max: 2 * 1024 * 1024, label: '圖片 (png/jpeg/gif/webp) ≤ 2MB' },
+            { re: /^audio\/(mpeg|mp3)$/, max: 10 * 1024 * 1024, label: '音訊 (mp3) ≤ 10MB' },
+        ];
+        /** 上傳路徑一律放在教師自己的資料夾：themes/{uid}/{原本的 themeId/...} */
+        function ownedFolder(folder) {
+            const uid = auth.currentUser?.uid;
+            return `themes/${uid}/` + String(folder).replace(/^themes\//, '');
+        }
+
         async function uploadFile(fileOrUrl, folder, filename) {
             if (!fileOrUrl) return null;
+            if (!canPublish()) {
+                requireTeacher();
+                throw Object.assign(new Error('需以已開通的 Google 教師帳號登入才能上傳檔案。'), { code: 'teacher-required' });
+            }
 
             // 如果已經是 Firebase Storage 的連結，直接傳回，避免 CORS fetch 問題
             if (typeof fileOrUrl === 'string' && fileOrUrl.includes('firebasestorage.googleapis.com')) {
@@ -1825,8 +2155,11 @@ ${sfxArr.join(',\n')}
             } else {
                 blob = fileOrUrl;
             }
+            const limit = UPLOAD_LIMITS.find(l => l.re.test(blob.type || ''));
+            if (!limit) throw Object.assign(new Error(`不支援的檔案類型「${blob.type || '未知'}」，僅允許：${UPLOAD_LIMITS.map(l => l.label).join('、')}`), { code: 'teacher-required' });
+            if (blob.size > limit.max) throw Object.assign(new Error(`檔案過大（${(blob.size / 1024 / 1024).toFixed(1)}MB），限制：${limit.label}`), { code: 'teacher-required' });
             const name = filename || (blob.name ? `${Date.now()}_${blob.name}` : `${Date.now()}.png`);
-            const ref = storage.ref(`${folder}/${name}`);
+            const ref = storage.ref(`${ownedFolder(folder)}/${name}`);
             const snapshot = await ref.put(blob);
             return await snapshot.ref.getDownloadURL();
         }
@@ -1834,17 +2167,21 @@ ${sfxArr.join(',\n')}
 
 
         async function publishToCloud() {
+            // 權限：需已開通的 Google 教師帳號 (真正防線在 Firebase Rules)
+            if (!requireTeacher()) return;
             if (coordinates.length === 0) return alert("地圖座標點至少要有一個！");
-
-            // 1. 身份驗證 (ZBP)
-            // [SECURITY RISK] 'ZBP' 為前端硬編碼比對，任何人檢視原始碼即可得知，且 Firebase 規則未限制寫入時可直接繞過此 UI 寫入/刪除資料庫。
-            // 保留現狀待決策（方案見 SECURITY_NOTES.md）；真正的權限控管必須在 Firebase Security Rules + Auth 或後端 (Worker) 完成。
-            // 注意！此處沒有做後端驗證，是方便老師管理，請您高抬貴手不要任意發布或刪除老師的主題，這些都是非資訊專業的教師所製作的教材。
-            const code = prompt("【管理驗證】請輸入發佈代碼以繼續：");
-            if (code !== 'ZBP') {
-                alert("驗證錯誤，您沒有權限發佈至雲端。");
+            if (!isValidThemeId(getVal('theme-id'))) { showAuthNotice('主題 ID 格式不正確：僅可使用英數字、底線 _ 與連字號 -，長度 1~64（例如 mars_mission）。', 'error'); return; }
+            // 擁有權：一般教師只能建立新主題或更新自己擁有的主題 (規則同樣強制)
+            let existingOwner = null;
+            try {
+                const ex = (await db.ref(`available_themes/${getVal('theme-id')}`).get()).val();
+                existingOwner = ex ? (ex.ownerUid || '(legacy)') : null;
+            } catch (e) { console.warn('owner lookup failed', e); }
+            if (existingOwner && authState.role !== 'admin' && existingOwner !== auth.currentUser.uid) {
+                showAuthNotice('此主題 ID 已被其他教師（或舊版主題）使用，您只能修改自己建立的主題。請點「解鎖 ID」改用新的主題 ID 另存。', 'error');
                 return;
             }
+            const ownerUid = (existingOwner && existingOwner !== '(legacy)') ? existingOwner : auth.currentUser.uid;
 
             showLoading(true, "正在準備雲端發佈...");
             try {
@@ -1951,17 +2288,19 @@ ${sfxArr.join(',\n')}
                 // 4. 準備題目檔
                 let questionsData = JSON.parse(document.getElementById('output-questions-json').value);
 
-                // 5. 寫入 Database
-                await db.ref(`themes/${tid}`).set(themeConfig);
-                await db.ref(`questions/${tid}`).set(questionsData);
-                await db.ref(`available_themes/${tid}`).set({
-                    id: tid, name: themeName, description: getVal('theme-desc'), cover: mapBgUrl, isCloud: true
+                // 5. 寫入 Database：單次 multi-path update，全部成功或全部失敗，不留殘檔
+                await db.ref().update({
+                    [`themes/${tid}`]: themeConfig,
+                    [`questions/${tid}`]: questionsData,
+                    [`available_themes/${tid}`]: {
+                        id: tid, name: themeName, description: getVal('theme-desc'), cover: mapBgUrl, isCloud: true, ownerUid
+                    },
                 });
 
                 alert("✅ 雲端平台發佈成功！");
             } catch (err) {
                 console.error(err);
-                alert("❌ 發佈失敗：" + err.message);
+                showAuthNotice("❌ 發佈失敗：" + friendlyError(err), 'error');
             } finally {
                 showLoading(false);
             }
@@ -2116,31 +2455,29 @@ ${sfxArr.join(',\n')}
                 alert(`✅ 主題 「${config.name}」 載入成功！現在處於雲端更新模式。`);
                 generateAll();
             } catch (err) {
-                alert("❌ 載入失敗：" + err.message);
+                showAuthNotice("❌ 載入失敗：" + friendlyError(err), 'error');
             } finally {
                 showLoading(false);
             }
         }
 
         async function deleteThemeFromCloud(tid, tname) {
-            // [SECURITY RISK] 'ZBP' 為前端硬編碼比對，任何人檢視原始碼即可得知，且 Firebase 規則未限制寫入時可直接繞過此 UI 寫入/刪除資料庫。
-            // 保留現狀待決策（方案見 SECURITY_NOTES.md）；真正的權限控管必須在 Firebase Security Rules + Auth 或後端 (Worker) 完成。
-            const code = prompt(`【管理授權】即將刪除主題「${tname} (${tid})」\n此動作無法還原，請輸入管理代碼：`);
-            if (code !== 'ZBP') return alert("驗證失敗，取消刪除。");
+            if (!requireTeacher()) return;
 
             if (!confirm(`確定要徹底刪除主題「${tname}」嗎？`)) return;
 
             showLoading(true, "正在刪除主題...");
             try {
-                await Promise.all([
-                    db.ref(`themes/${tid}`).remove(),
-                    db.ref(`questions/${tid}`).remove(),
-                    db.ref(`available_themes/${tid}`).remove()
-                ]);
+                // 單次 multi-path update 刪除三個節點（原子操作）
+                await db.ref().update({
+                    [`themes/${tid}`]: null,
+                    [`questions/${tid}`]: null,
+                    [`available_themes/${tid}`]: null,
+                });
                 alert("✅ 主題已成功刪除。");
                 openCloudThemesModal(); // 重新整理清單
             } catch (err) {
-                alert("❌ 刪除失敗：" + err.message);
+                showAuthNotice("❌ 刪除失敗：" + friendlyError(err), 'error');
             } finally {
                 showLoading(false);
             }

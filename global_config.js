@@ -14,6 +14,13 @@ export const FIREBASE_CONFIG = {
 };
 
 /**
+ * 最高管理者的 Firebase UID（教師工具用來顯示審核面板；真正的權限由 Firebase Rules 決定）。
+ * 公開 repo 一律保留佔位符；部署時以環境變數 VITE_ADMIN_UID 注入，
+ * 並把 database.rules.json 中的 REPLACE_WITH_ADMIN_UID 換成同一個 UID 後貼到 Firebase Console。
+ */
+export const ADMIN_UID = import.meta.env.VITE_ADMIN_UID || 'REPLACE_WITH_ADMIN_UID';
+
+/**
  * 通用預設音效 (指向根目錄)
  * 當個別主題模組沒有定義特定音效時，將使用這些預設值。
  */

@@ -1,25 +1,29 @@
-// ============================================================================
-// DRAFT — 尚未部署、亦不可直接部署！ (Cloud Storage Security Rules 草稿)
-// 前提同 database.rules.json：教師需非匿名登入，且以 custom claim `admin == true`
-// (透過 Admin SDK setCustomUserClaims 設定) 識別。Storage 規則無法讀取 RTDB 的 /admins，
-// 因此這裡改用 custom claim；若未設定 claim，教師上傳會被拒。
-// 學生端只需讀取 (下載) 主題素材。
-// ============================================================================
+// Cloud Storage Security Rules — ThemeMonopoly
+// 公開讀取主題素材（學生端免登入載入）；寫入限 Google 登入且 Email 已驗證的使用者，且只能寫自己的 themes/{uid}/**。
+// 注意：Storage 規則無法讀取 Realtime Database 的 /teachers 白名單，因此「任何已驗證的 Google 帳號」理論上都能上傳到
+// 自己的資料夾（不影響主題庫，主題庫寫入由 RTDB 規則限教師）；以檔案類型 / 大小限制降低濫用風險。
+// 舊版主題素材路徑 themes/{themeId}/... 也落在下方 match 內，維持公開可讀。
 rules_version = '2';
 service firebase.storage {
   match /b/{bucket}/o {
-    function isTeacher() {
+    function isGoogleVerified() {
       return request.auth != null
-        && request.auth.token.firebase.sign_in_provider != 'anonymous'
-        && request.auth.token.admin == true;
+        && request.auth.token.email_verified == true
+        && request.auth.token.firebase.sign_in_provider == 'google.com';
     }
 
-    match /themes/{themeId}/{allPaths=**} {
-      allow read: if true;
-      allow write: if isTeacher()
-        && request.resource.size < 15 * 1024 * 1024
-        && request.resource.contentType.matches('image/.*|audio/.*|model/gltf-binary|application/octet-stream');
-      allow delete: if isTeacher();
+    function isAllowedUpload() {
+      return (request.resource.contentType.matches('image/(png|jpeg|gif|webp)')
+                && request.resource.size <= 2 * 1024 * 1024)
+          || (request.resource.contentType.matches('audio/(mpeg|mp3)')
+                && request.resource.size <= 10 * 1024 * 1024);
+    }
+
+    match /themes/{ownerUid}/{allPaths=**} {
+      // 只開放 get（下載單一檔案），不開放 list，避免列舉整個 bucket 目錄
+      allow get: if true;
+      allow create, update: if isGoogleVerified() && request.auth.uid == ownerUid && isAllowedUpload();
+      allow delete: if isGoogleVerified() && request.auth.uid == ownerUid;
     }
 
     match /{allPaths=**} {

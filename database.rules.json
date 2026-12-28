@@ -1,62 +1,92 @@
-// ============================================================================
-// DRAFT — 尚未部署、亦不可直接部署！ (Realtime Database Security Rules 草稿)
-// ----------------------------------------------------------------------------
-// 前提：教師端必須先改用「非匿名」登入 (例如 Firebase Auth Google / Email)，
-//       並在 /admins/{uid} = true 登記教師帳號（僅能由 Firebase Console 或 Admin SDK 寫入）。
-// 目前教師工具 (tool_theme_creator.html) 仍以匿名登入 + 前端 'ZBP' 代碼，
-// 若直接套用本規則，教師將無法發佈/刪除主題（會被拒絕寫入）。
-// 學生端維持匿名登入：只能讀取主題/題目，並只能寫自己的 players/{uid} 節點。
-// 詳見 SECURITY_NOTES.md。
-// ============================================================================
+// Realtime Database Security Rules — ThemeMonopoly
+// 貼到 Firebase Console 前：把所有 REPLACE_WITH_ADMIN_UID 換成「最高管理者」的 Firebase UID（編輯器「全部取代」，共 11 處），並先備份舊規則。
+// 學生端 (index.html) 維持匿名登入：可讀公開主題/題目，只能寫自己的 theme_data/{themeId}/players/{uid}。
+// 教師 = Google 登入 + email_verified + (管理者 UID 或 /teachers/{uid} === true)。詳見 SECURITY_NOTES.md。
 {
   "rules": {
     ".read": false,
     ".write": false,
 
-    "admins": {
-      // 只能透過 Console / Admin SDK 管理；前端不可讀寫
-      ".read": false,
-      ".write": false
+    // ---- 教師白名單：管理者讀寫；使用者只能讀自己的節點 ----
+    "teachers": {
+      ".read": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID'",
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID'",
+        ".validate": "newData.isBoolean() && newData.val() === true"
+      }
     },
 
+    // ---- 已開通教師的顯示資料（僅管理者） ----
+    "teacher_profiles": {
+      ".read": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID'",
+      ".write": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID'",
+      "$uid": {
+        ".validate": "newData.hasChildren(['name', 'email'])",
+        "name":       { ".validate": "newData.isString() && newData.val().length <= 50" },
+        "school":     { ".validate": "newData.isString() && newData.val().length <= 100" },
+        "email":      { ".validate": "newData.isString() && newData.val().length <= 254" },
+        "approvedAt": { ".validate": "newData.isNumber()" },
+        "$other":     { ".validate": false }
+      }
+    },
+
+    // ---- 教師權限申請：本人只能寫自己的申請；管理者可讀 / 刪除 ----
+    "teacher_requests": {
+      ".read": "auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID'",
+      "$uid": {
+        ".read": "auth != null && auth.uid === $uid",
+        ".write": "(auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === $uid) || (auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID')",
+        ".validate": "newData.hasChildren(['name', 'school', 'email', 'requestedAt'])",
+        "name":        { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 50" },
+        "school":      { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 100" },
+        "email":       { ".validate": "newData.isString() && newData.val() === auth.token.email" },
+        "requestedAt": { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
+        "$other":      { ".validate": false }
+      }
+    },
+
+    // ---- 公開主題庫：所有人可讀（學生免登入）----
+    // 寫入：管理者皆可（相容沒有 ownerUid 的舊主題）；一般教師只能「建立新主題（ownerUid = 自己）」或「修改 / 刪除自己擁有的主題」。
+    // 發佈 / 刪除皆以單次 multi-path update 同時寫入 available_themes + themes + questions；
+    // themes / questions 的擁有權以 available_themes/$themeId/ownerUid 判定（新建時看同一次 update 寫入的 newData）。
     "available_themes": {
       ".read": true,
       "$themeId": {
-        ".write": "auth != null && auth.token.firebase.sign_in_provider != 'anonymous' && root.child('admins').child(auth.uid).val() === true",
-        ".validate": "newData.hasChildren(['id', 'name']) && newData.child('id').val() === $themeId && newData.child('name').isString() && newData.child('name').val().length <= 200"
+        ".write": "(auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID') || ((auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && root.child('teachers').child(auth.uid).val() === true) && ((!data.exists() && !root.child('themes').child($themeId).exists() && newData.child('ownerUid').val() === auth.uid) || (data.child('ownerUid').val() === auth.uid && (!newData.exists() || newData.child('ownerUid').val() === auth.uid))))",
+        ".validate": "$themeId.matches(/^[A-Za-z0-9_-]{1,64}$/) && newData.hasChildren(['id', 'name', 'ownerUid']) && newData.child('id').val() === $themeId && newData.child('name').isString() && newData.child('name').val().length <= 200 && newData.child('ownerUid').isString() && newData.child('ownerUid').val().length <= 128"
       }
     },
-
     "themes": {
       "$themeId": {
         ".read": true,
-        ".write": "auth != null && auth.token.firebase.sign_in_provider != 'anonymous' && root.child('admins').child(auth.uid).val() === true"
+        ".write": "(auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID') || ((auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && root.child('teachers').child(auth.uid).val() === true) && ((!data.exists() && !root.child('available_themes').child($themeId).exists() && newData.parent().parent().child('available_themes').child($themeId).child('ownerUid').val() === auth.uid) || (root.child('available_themes').child($themeId).child('ownerUid').val() === auth.uid && (!newData.parent().parent().child('available_themes').child($themeId).exists() || newData.parent().parent().child('available_themes').child($themeId).child('ownerUid').val() === auth.uid))))",
+        ".validate": "$themeId.matches(/^[A-Za-z0-9_-]{1,64}$/)"
       }
     },
-
     "questions": {
       "$themeId": {
         ".read": true,
-        ".write": "auth != null && auth.token.firebase.sign_in_provider != 'anonymous' && root.child('admins').child(auth.uid).val() === true"
+        ".write": "(auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID') || ((auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && root.child('teachers').child(auth.uid).val() === true) && ((!data.exists() && !root.child('available_themes').child($themeId).exists() && newData.parent().parent().child('available_themes').child($themeId).child('ownerUid').val() === auth.uid) || (root.child('available_themes').child($themeId).child('ownerUid').val() === auth.uid && (!newData.parent().parent().child('available_themes').child($themeId).exists() || newData.parent().parent().child('available_themes').child($themeId).child('ownerUid').val() === auth.uid))))",
+        ".validate": "$themeId.matches(/^[A-Za-z0-9_-]{1,64}$/)"
       }
     },
 
+    // ---- 學生排行榜（index.html 匿名登入） ----
     "theme_data": {
       "$themeId": {
         "players": {
-          // 排行榜需要讀取同主題所有玩家
           ".read": "auth != null",
           "$uid": {
-            // 學生 (匿名登入) 只能寫自己的節點；教師可清除
-            ".write": "auth != null && (auth.uid === $uid || (auth.token.firebase.sign_in_provider != 'anonymous' && root.child('admins').child(auth.uid).val() === true))",
-            "nickname":     { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 30" },
-            "avatar":       { ".validate": "newData.isString() && newData.val().length <= 64" },
-            "currentSquare":{ ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 200" },
-            "currentScore": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
-            "highScore":    { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
-            "isOnline":     { ".validate": "newData.isBoolean()" },
-            "lastSeen":     { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
-            "$other":       { ".validate": false }
+            ".write": "auth != null && (auth.uid === $uid || (auth != null && auth.token.firebase.sign_in_provider === 'google.com' && auth.token.email_verified === true && auth.uid === 'REPLACE_WITH_ADMIN_UID'))",
+            "nickname":      { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 30" },
+            "avatar":        { ".validate": "newData.isString() && newData.val().length <= 64" },
+            "currentSquare": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 200" },
+            "currentScore":  { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
+            "highScore":     { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
+            "isOnline":      { ".validate": "newData.isBoolean()" },
+            "lastSeen":      { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
+            "$other":        { ".validate": false }
           }
         }
       }
