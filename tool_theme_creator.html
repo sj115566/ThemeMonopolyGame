@@ -6,7 +6,31 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>大富翁主題產生器 Pro | AI Powered</title>
     <script src="https://cdn.tailwindcss.com"></script>
-    <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;800&display=swap" rel="stylesheet">
+    <script>
+        // 把 Tailwind 色系指向 CSS 變數 (定義於 src/creator_ui.css)，JS 動態產生的元素也會套用同一套配色
+        (function () {
+            var S = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
+            var fam = function (p) { var o = {}; S.forEach(function (s) { o[s] = 'rgb(var(--' + p + '-' + s + ') / <alpha-value>)'; }); return o; };
+            var surface = 'rgb(var(--white) / <alpha-value>)';
+            tailwind.config = {
+                theme: {
+                    extend: {
+                        colors: {
+                            indigo: fam('acc'), blue: fam('acc'), sky: fam('acc'), purple: fam('ai'),
+                            gray: fam('n'), slate: fam('n'), emerald: fam('ok'), green: fam('ok'),
+                            red: fam('bad'), amber: fam('warn'), yellow: fam('warn'), orange: fam('hot')
+                        },
+                        backgroundColor: { white: surface },
+                        borderColor: { white: surface }
+                    }
+                }
+            };
+        })();
+    </script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600&family=Noto+Color+Emoji&family=Noto+Sans+TC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="./src/creator_ui.css">
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
     <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-storage-compat.js"></script>
@@ -153,33 +177,33 @@
 <body class="p-4 md:p-8">
     <div class="max-w-6xl mx-auto">
         <!-- Header -->
-        <header class="flex flex-col md:flex-row justify-between items-center mb-10 gap-6">
+        <header class="ui-header flex flex-col md:flex-row justify-between items-center mb-10 gap-6">
             <div>
-                <h1 class="text-5xl font-extrabold text-white drop-shadow-lg tracking-tight">大富翁主題產生器 <span
+                <h1 class="ui-title text-5xl font-extrabold text-white drop-shadow-lg tracking-tight">大富翁主題產生器 <span
                         class="bg-clip-text text-transparent bg-gradient-to-r from-yellow-300 to-orange-400">PRO</span>
                 </h1>
-                <p class="text-indigo-100 text-lg mt-2 font-light italic">Powered by AI - Create your world in minutes.
+                <p class="ui-tagline text-indigo-100 text-lg mt-2 font-light italic">Powered by AI - Create your world in minutes.
                 </p>
             </div>
-            <div class="flex gap-4">
+            <div class="ui-actions flex gap-4">
                 <button onclick="document.getElementById('help-modal').classList.remove('hidden')"
-                    class="px-5 py-3 glass-card text-emerald-600 font-bold flex items-center gap-2 hover:bg-white transition-all border-emerald-100 hover:border-emerald-300">
+                    class="ui-hbtn px-5 py-3 glass-card text-emerald-600 font-bold flex items-center gap-2 hover:bg-white transition-all border-emerald-100 hover:border-emerald-300">
                     📖 使用教學
                 </button>
                 <button onclick="document.getElementById('ai-settings-modal').classList.remove('hidden')"
-                    class="px-5 py-3 glass-card text-indigo-900 font-bold flex items-center gap-2 hover:bg-white transition-all">
+                    class="ui-hbtn px-5 py-3 glass-card text-indigo-900 font-bold flex items-center gap-2 hover:bg-white transition-all">
                     ⚙️ AI 設定
                 </button>
                 <button id="btn-publish-cloud" onclick="publishToCloud()"
-                    class="bg-white/90 text-indigo-600 px-6 py-3 rounded-2xl font-bold text-lg shadow-xl flex items-center gap-2 hover:bg-white transition-all border border-indigo-200">
+                    class="ui-hbtn ui-hbtn-primary bg-white/90 text-indigo-600 px-6 py-3 rounded-2xl font-bold text-lg shadow-xl flex items-center gap-2 hover:bg-white transition-all border border-indigo-200">
                     ☁️ 雲端發佈
                 </button>
                 <button onclick="openCloudThemesModal()"
-                    class="px-5 py-3 glass-card text-blue-600 font-bold flex items-center gap-2 hover:bg-white transition-all shadow-lg border-2 border-blue-100">
+                    class="ui-hbtn px-5 py-3 glass-card text-blue-600 font-bold flex items-center gap-2 hover:bg-white transition-all shadow-lg border-2 border-blue-100">
                     📂 讀取雲端主題
                 </button>
                 <a href="./index.html"
-                    class="px-5 py-3 glass-card text-gray-600 font-bold flex items-center gap-2 hover:bg-white transition-all text-sm">
+                    class="ui-hbtn px-5 py-3 glass-card text-gray-600 font-bold flex items-center gap-2 hover:bg-white transition-all text-sm">
                     🏠 回主頁
                 </a>
             </div>
@@ -225,13 +249,13 @@
             </div>
         </section>
 
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        <div class="ui-main-grid grid grid-cols-1 lg:grid-cols-3 gap-8">
             <!-- Left Side: Config -->
-            <div class="lg:col-span-2 space-y-8">
+            <div class="ui-steps lg:col-span-2 space-y-8">
 
-                <section class="glass-card p-8">
-                    <div class="flex justify-between items-center mb-6 text-indigo-900 border-b pb-4 border-indigo-100">
-                        <h2 class="text-2xl font-bold flex items-center gap-2">✨ 1. 主題基因</h2>
+                <section class="ui-section ui-step-1 glass-card p-8">
+                    <div class="ui-section-head flex justify-between items-center mb-6 text-indigo-900 border-b pb-4 border-indigo-100">
+                        <h2 class="ui-h2 text-2xl font-bold flex items-center gap-2">✨ 1. 主題基因</h2>
                         <button onclick="aiCompleteInfo()"
                             class="ai-glow px-4 py-2 bg-white rounded-full text-sm font-bold shadow-sm flex items-center gap-2 text-indigo-600">
                             🪄 AI 自動補完
@@ -330,9 +354,9 @@
                 </section>
 
                 <!-- 2. AI 視覺中心 -->
-                <section class="glass-card p-8 bg-white/40">
-                    <div class="flex justify-between items-center mb-6 text-indigo-900 border-b pb-4 border-indigo-100">
-                        <h2 class="text-2xl font-bold flex items-center gap-2">🎨 2. AI 視覺提案</h2>
+                <section class="ui-section ui-step-2 glass-card p-8 bg-white/40">
+                    <div class="ui-section-head flex justify-between items-center mb-6 text-indigo-900 border-b pb-4 border-indigo-100">
+                        <h2 class="ui-h2 text-2xl font-bold flex items-center gap-2">🎨 2. AI 視覺提案</h2>
                     </div>
                     <div class="space-y-6">
                         <div
@@ -385,9 +409,9 @@
                 </section>
 
                 <!-- 3. 地圖佈局 -->
-                <section class="glass-card p-8">
-                    <div class="flex justify-between items-center mb-6 text-indigo-900 border-b pb-4 border-indigo-100">
-                        <h2 class="text-2xl font-bold flex items-center gap-2">🗺️ 3. 地圖導航</h2>
+                <section class="ui-section ui-step-3 glass-card p-8">
+                    <div class="ui-section-head flex justify-between items-center mb-6 text-indigo-900 border-b pb-4 border-indigo-100">
+                        <h2 class="ui-h2 text-2xl font-bold flex items-center gap-2">🗺️ 3. 地圖導航</h2>
                         <div class="text-sm px-4 py-1 bg-indigo-100 rounded-full font-bold">
                             節點: <span id="point-count" class="text-indigo-600">0</span> / 20 (至少 1 個)
                         </div>
@@ -509,8 +533,8 @@
                 </section>
 
                 <!-- 4. 遊戲腳本與題目 -->
-                <section class="glass-card p-8 bg-white/40">
-                    <h2 class="text-2xl font-bold text-indigo-900 mb-6 flex items-center gap-2">🧠 4. 遊戲內容生成</h2>
+                <section class="ui-section ui-step-4 glass-card p-8 bg-white/40">
+                    <h2 class="ui-h2 text-2xl font-bold text-indigo-900 mb-6 flex items-center gap-2">🧠 4. 遊戲內容生成</h2>
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-8 text-indigo-900">
                         <!-- AI 文字 -->
                         <div class="space-y-6">
@@ -587,15 +611,15 @@
                 </section>
 
                 <!-- 進階設定 (原本的第 4 步與程式碼輸出) -->
-                <div class="mt-4">
+                <div class="ui-advanced mt-4">
                     <button onclick="document.getElementById('advanced-area').classList.toggle('hidden')"
-                        class="text-indigo-300 text-sm font-bold hover:text-white transition-all flex items-center gap-1">
+                        class="ui-advanced-toggle text-indigo-300 text-sm font-bold hover:text-white transition-all flex items-center gap-1">
                         ⚙️ 進階設定 (資源路徑與原始碼) <span class="text-[10px]">▼</span>
                     </button>
 
                     <div id="advanced-area" class="hidden mt-4 space-y-6">
-                        <section class="glass-card p-6">
-                            <h2 class="text-xl font-bold text-indigo-900 mb-6 border-b pb-3 border-indigo-100">📦 資源配置路徑
+                        <section class="ui-section ui-sub glass-card p-6">
+                            <h2 class="ui-h2 text-xl font-bold text-indigo-900 mb-6 border-b pb-3 border-indigo-100">📦 資源配置路徑
                             </h2>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-6">
                                 <div class="space-y-4">
@@ -698,8 +722,8 @@
                             </div>
                         </section>
 
-                        <section class="glass-card p-6">
-                            <h2 class="text-xl font-bold text-indigo-900 mb-4 border-b pb-3 border-indigo-100">📄 原始碼輸出
+                        <section class="ui-section ui-sub glass-card p-6">
+                            <h2 class="ui-h2 text-xl font-bold text-indigo-900 mb-4 border-b pb-3 border-indigo-100">📄 原始碼輸出
                             </h2>
                             <div class="space-y-4">
                                 <div class="space-y-1">
@@ -725,8 +749,8 @@
 
     <!-- AI 設定 Modal -->
     <div id="ai-settings-modal"
-        class="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100] hidden backdrop-blur-sm">
-        <div class="glass-card bg-white p-8 w-full max-w-md shadow-2xl">
+        class="ui-modal fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100] hidden backdrop-blur-sm">
+        <div class="ui-modal-panel glass-card bg-white p-8 w-full max-w-md shadow-2xl">
             <h3 class="text-2xl font-bold text-indigo-900 mb-6 flex items-center gap-2">🤖 AI 設定</h3>
             <div class="space-y-4">
                 <div class="space-y-2">
@@ -777,8 +801,8 @@
 
     <!-- 教學 Modal -->
     <div id="help-modal"
-        class="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100] hidden backdrop-blur-sm">
-        <div class="glass-card bg-white p-8 w-full max-w-4xl shadow-2xl flex flex-col max-h-[85vh]">
+        class="ui-modal fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100] hidden backdrop-blur-sm">
+        <div class="ui-modal-panel glass-card bg-white p-8 w-full max-w-4xl shadow-2xl flex flex-col max-h-[85vh]">
             <div class="flex justify-between items-center mb-6 border-b pb-4 border-emerald-100">
                 <h3 class="text-2xl font-bold text-emerald-900 flex items-center gap-2">📖 使用說明與教學</h3>
                 <button onclick="document.getElementById('help-modal').classList.add('hidden')"
@@ -1058,8 +1082,8 @@ export default {
 
     <!-- 雲端主題清單 Modal -->
     <div id="cloud-themes-modal"
-        class="fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100] hidden backdrop-blur-sm">
-        <div class="glass-card bg-white p-8 w-full max-w-2xl shadow-2xl flex flex-col max-h-[80vh]">
+        class="ui-modal fixed inset-0 bg-black/60 flex items-center justify-center p-4 z-[100] hidden backdrop-blur-sm">
+        <div class="ui-modal-panel glass-card bg-white p-8 w-full max-w-2xl shadow-2xl flex flex-col max-h-[80vh]">
             <div class="flex justify-between items-center mb-6">
                 <h3 class="text-2xl font-bold text-indigo-900">📂 選擇現有雲端主題</h3>
                 <button onclick="document.getElementById('cloud-themes-modal').classList.add('hidden')"
@@ -1077,6 +1101,10 @@ export default {
         import { Board3D, LANDMARK_TYPES } from './src/board3d.js';
         import { escapeHtml, jsString } from './src/security.js';
         import { isGoogleVerified, toTeacherUser, baseRole } from './src/teacher_auth.js';
+        import { toast, confirmDialog, promptDialog } from './src/creator_ui.js';
+
+        // 不使用原生 alert：本模組內所有 alert(...) 改為非阻斷式 toast (訊息內容不變)
+        const alert = (message) => { toast(message); };
 
         // --- Firebase 初始化 (單例：避免重複 initializeApp 造成 app/duplicate-app 錯誤) ---
         if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
@@ -1995,7 +2023,7 @@ ${sfxArr.join(',\n')}
             }
 
             const themeName = getVal('theme-name') || 'fantasy game';
-            const userPrompt = window.prompt(`【AI 音效生成】請修正或輸入提示詞：`, `A ${defaultText} for a ${themeName} themed game`);
+            const userPrompt = await promptDialog(`請修正或輸入提示詞：`, `A ${defaultText} for a ${themeName} themed game`, { title: '🪄 AI 音效生成', okText: '開始生成' });
             if (!userPrompt) return;
 
             showLoading(true, "正在透過 AI 生成音效...");
@@ -2060,7 +2088,7 @@ ${sfxArr.join(',\n')}
             }
 
             const themeName = getVal('theme-name') || 'adventure game';
-            const userPrompt = window.prompt(`【AI 音樂生成】請修正或輸入音樂描述：`, `${defaultText} for a ${themeName} themed board game, looped, high quality`);
+            const userPrompt = await promptDialog(`請修正或輸入音樂描述：`, `${defaultText} for a ${themeName} themed board game, looped, high quality`, { title: '🪄 AI 音樂生成', okText: '開始生成' });
             if (!userPrompt) return;
 
             showLoading(true, "正在透過 AI 生成背景音樂...");
@@ -2462,7 +2490,7 @@ ${sfxArr.join(',\n')}
         async function deleteThemeFromCloud(tid, tname) {
             if (!requireTeacher()) return;
 
-            if (!confirm(`確定要徹底刪除主題「${tname}」嗎？`)) return;
+            if (!(await confirmDialog(`確定要徹底刪除主題「${tname}」嗎？此動作無法復原。`, { title: '刪除雲端主題', okText: '刪除', danger: true }))) return;
 
             showLoading(true, "正在刪除主題...");
             try {
@@ -2481,8 +2509,8 @@ ${sfxArr.join(',\n')}
             }
         }
 
-        function unlockThemeId() {
-            if (confirm("解鎖 ID 後發佈將會建立一個「新的雲端主題」，而非更新現有主題。確定嗎？")) {
+        async function unlockThemeId() {
+            if (await confirmDialog("解鎖 ID 後發佈將會建立一個「新的雲端主題」，而非更新現有主題。確定嗎？", { title: '解鎖主題 ID', okText: '解鎖另存' })) {
                 currentEditingCloudId = null;
                 const idInput = document.getElementById('theme-id');
                 idInput.disabled = false;
