@@ -16,6 +16,11 @@
     <link rel="icon" type="image/png" href="./favicon.png">
 
     <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 首頁 (主題選擇器) 字型與樣式：與教師端主題產生器同一套新粗野主義視覺；樣式全部限定在 #theme-selector 內 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="./src/home_ui.css">
     <!-- 載入全域設定 (Firebase, DEFAULT_SFX) 會在下方 module script 中 import -->
     <!-- 載入語言檔 (新增) -->
     <script src="./lang_config.js"></script>
@@ -267,21 +272,19 @@
 <body>
 
     <!-- PART 1: 主題選擇器 -->
-    <div id="theme-selector" class="fixed inset-0 z-[100] bg-gray-100 hidden">
-        <div class="min-h-full p-6 md:p-10 flex flex-col items-center justify-center">
-            <h1 class="text-3xl md:text-5xl font-extrabold text-gray-800 mb-8 mt-4 text-center tracking-tight"
-                data-lang="themeSelectorTitle">📚 請選擇複習主題</h1>
-            <div id="theme-list" class="flex flex-wrap justify-center gap-8 w-full max-w-7xl pb-10">
-                <div class="text-center text-gray-500 animate-pulse text-xl w-full" data-lang="themeLoading">正在讀取主題列表...
-                </div>
+    <div id="theme-selector" class="fixed inset-0 z-[100] hidden">
+        <div class="hm-wrap">
+            <header class="hm-header">
+                <div class="hm-kicker" data-lang="appTitle">互動複習大富翁</div>
+                <h1 class="hm-title" data-lang="themeSelectorTitle">📚 請選擇遊玩主題</h1>
+            </header>
+            <div id="theme-list" class="hm-grid">
+                <div class="hm-status" data-lang="themeLoading">正在讀取主題列表...</div>
             </div>
 
-            <!-- 新增：主題創作按鈕 -->
-            <div class="mt-8">
-                <a href="./tool_theme_creator.html"
-                    class="flex items-center gap-2 bg-white px-6 py-3 rounded-2xl shadow-md hover:shadow-lg transition-all text-indigo-600 font-bold border border-indigo-100 hover:scale-105">
-                    🎨 創作新主題
-                </a>
+            <!-- 主題創作入口 (老師用，次要按鈕) -->
+            <div class="hm-footer">
+                <a href="./tool_theme_creator.html" class="hm-creator">🎨 創作新主題</a>
             </div>
         </div>
     </div>
@@ -486,27 +489,6 @@
         class="fixed bg-black/80 text-white text-sm px-3 py-1.5 rounded-lg pointer-events-none z-[110] hidden transition-opacity">
     </div>
 
-    <!-- PWA Install Prompt -->
-    <button id="pwa-install-btn"
-        class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[200] hidden bg-indigo-600 text-white px-6 py-3 rounded-full font-bold shadow-2xl flex items-center gap-2 animate-bounce hover:bg-indigo-700 transition-colors">
-        📲 安裝 App (Install)
-    </button>
-
-    <div id="ios-install-hint"
-        class="fixed bottom-0 left-0 right-0 p-4 bg-white/95 backdrop-blur-md shadow-[0_-5px_20px_rgba(0,0,0,0.1)] z-[200] hidden flex-col items-center text-center pb-8 rounded-t-3xl border-t border-gray-200">
-        <button onclick="document.getElementById('ios-install-hint').classList.add('hidden')"
-            class="absolute top-2 right-4 text-gray-400 font-bold text-xl">×</button>
-        <p class="font-bold text-gray-800 mb-2 text-lg">安裝到主畫面</p>
-        <div class="flex items-center gap-2 text-gray-600 text-sm">
-            點擊瀏覽器下方的 <img
-                src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8'/%3E%3Cpolyline points='16 6 12 2 8 6'/%3E%3Cline x1='12' y1='2' x2='12' y2='15'/%3E%3C/svg%3E"
-                class="w-6 h-6 inline"> 分享按鈕
-        </div>
-        <div class="flex items-center gap-2 text-gray-600 text-sm mt-1">
-            然後選擇 <span class="font-bold text-gray-800">加入主畫面 (Add to Home Screen)</span> ➕
-        </div>
-    </div>
-
     <!-- PART 4: 核心腳本 -->
     <script type="module">
         import { FIREBASE_CONFIG, DEFAULT_SFX } from "./global_config.js";
@@ -568,40 +550,6 @@
             document.title = UI_TEXT.appTitle;
         }
 
-        // --- PWA Installation Logic ---
-        (function initPWA() {
-            let deferredPrompt;
-            const btn = $('pwa-install-btn');
-            const iosHint = $('ios-install-hint');
-
-            // 1. Android / Desktop (Chrome/Edge)
-            window.addEventListener('beforeinstallprompt', (e) => {
-                e.preventDefault();
-                deferredPrompt = e;
-                btn.classList.remove('hidden');
-            });
-
-            btn.addEventListener('click', async () => {
-                btn.classList.add('hidden');
-                if (deferredPrompt) {
-                    deferredPrompt.prompt();
-                    const { outcome } = await deferredPrompt.userChoice;
-                    console.log(`User response to the install prompt: ${outcome}`);
-                    deferredPrompt = null;
-                }
-            });
-
-            // 2. iOS Detection (Show hint if not standalone)
-            const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) && !window.MSStream;
-            const isStandalone = window.navigator.standalone || window.matchMedia('(display-mode: standalone)').matches;
-
-            if (isIOS && !isStandalone) {
-                // Delay showing hint to avoid being annoying immediately
-                setTimeout(() => iosHint.classList.remove('hidden'), 3000);
-            }
-        })();
-
-
         (async function initApp() {
             applyTranslations(); // 遊戲啟動時套用翻譯
             const urlParams = new URLSearchParams(window.location.search);
@@ -658,36 +606,44 @@
             const allThemes = [...local.map(t => ({ ...t, isCloud: false })), ...cloud.map(t => ({ ...t, isCloud: true }))];
 
             if (allThemes.length === 0) {
-                const empty = document.createElement('div'); empty.className = "col-span-full text-center text-gray-500 font-bold"; empty.textContent = UI_TEXT.themeNoData; container.appendChild(empty);
+                const empty = document.createElement('div'); empty.className = "hm-status"; empty.textContent = UI_TEXT.themeNoData; container.appendChild(empty);
                 return;
             }
 
             allThemes.forEach(t => {
+                // 整張卡片可點 (兒童 / 手機大觸控目標)；以 role=button + tabindex 支援鍵盤
                 const card = document.createElement('div');
-                card.className = "bg-white rounded-3xl shadow-lg hover:shadow-2xl transition-all cursor-pointer transform hover:-translate-y-2 flex flex-col overflow-hidden border border-gray-100 w-full sm:w-80 lg:w-96 group relative";
+                card.className = "hm-card";
+                card.setAttribute('role', 'button');
+                card.tabIndex = 0;
+                card.setAttribute('aria-label', String(t.name ?? ''));
 
                 const coverUrl = t.isCloud ? t.cover : `modules/${t.id}/${t.cover}`;
-                if (t.isCloud) {
-                    const cloudTag = document.createElement('div');
-                    cloudTag.className = "absolute top-4 right-4 bg-blue-500 text-white text-[10px] font-bold px-2 py-1 rounded-full z-10 shadow-sm";
-                    cloudTag.textContent = '☁️ 雲端';
-                    card.appendChild(cloudTag);
-                }
+                const tag = document.createElement('div');
+                tag.className = t.isCloud ? "hm-tag" : "hm-tag hm-tag--local";
+                tag.textContent = t.isCloud ? '☁️ 雲端' : '⭐ 內建';
                 const imgWrap = document.createElement('div');
-                imgWrap.className = "relative h-56 overflow-hidden bg-gray-200";
-                imgWrap.appendChild(createImg(coverUrl, "w-full h-full object-cover transition-transform duration-500 group-hover:scale-110", NO_IMAGE_SVG));
-                const body = document.createElement('div'); body.className = "p-6";
+                imgWrap.className = "hm-cover";
+                const img = createImg(coverUrl, '', NO_IMAGE_SVG);
+                img.alt = ''; img.loading = 'lazy'; img.decoding = 'async'; img.draggable = false;
+                imgWrap.appendChild(img);
+                const body = document.createElement('div'); body.className = "hm-body";
                 const h3 = document.createElement('h3');
-                h3.className = "text-2xl font-bold text-gray-800 mb-2 group-hover:text-blue-600 transition-colors";
+                h3.className = "hm-name";
                 h3.textContent = t.name ?? '';
                 const desc = document.createElement('p');
-                desc.className = "text-gray-600 text-base leading-relaxed whitespace-pre-line";
+                desc.className = "hm-desc";
                 // 本地主題清單 (repo 內 theme_list.js) 為可信來源，保留 <b><i> 等排版；雲端主題一律純文字
                 if (t.isCloud) desc.textContent = t.description ?? '';
                 else desc.innerHTML = t.description ?? '';
-                body.append(h3, desc);
-                card.append(imgWrap, body);
-                card.onclick = () => window.location.search = `?theme=${encodeURIComponent(t.id)}${t.isCloud ? '&cloud=true' : ''}`;
+                const go = document.createElement('div');
+                go.className = "hm-go"; go.setAttribute('aria-hidden', 'true');
+                go.textContent = '開始玩 ▶';
+                body.append(h3, desc, go);
+                card.append(tag, imgWrap, body);
+                const open = () => window.location.search = `?theme=${encodeURIComponent(t.id)}${t.isCloud ? '&cloud=true' : ''}`;
+                card.onclick = open;
+                card.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); } });
                 container.appendChild(card);
             });
         }
