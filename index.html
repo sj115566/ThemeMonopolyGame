@@ -16,6 +16,10 @@
     <link rel="icon" type="image/png" href="./favicon.png">
 
     <script src="https://cdn.tailwindcss.com"></script>
+    <!-- 首頁 (主題選擇器) 字型與樣式：與教師端主題產生器同一套新粗野主義視覺；樣式全部限定在 #theme-selector 內 -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+TC:wght@400;500;700&family=Space+Grotesk:wght@500;700&display=swap" rel="stylesheet">
     <!-- 載入全域設定 (Firebase, DEFAULT_SFX) 會在下方 module script 中 import -->
     <!-- 載入語言檔 (新增) -->
     <script src="./lang_config.js"></script>
@@ -262,28 +266,27 @@
             }
         }
     </style>
-  <script type="module" crossorigin src="./assets/main-DzT6ybcK.js"></script>
+  <script type="module" crossorigin src="./assets/main-BX8_eU3o.js"></script>
   <link rel="modulepreload" crossorigin href="./assets/board3d-BvDhSQCm.js">
+  <link rel="stylesheet" crossorigin href="./assets/main-CYl54R-t.css">
 <link rel="manifest" href="./manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="./registerSW.js"></script></head>
 
 <body>
 
     <!-- PART 1: 主題選擇器 -->
-    <div id="theme-selector" class="fixed inset-0 z-[100] bg-gray-100 hidden">
-        <div class="min-h-full p-6 md:p-10 flex flex-col items-center justify-center">
-            <h1 class="text-3xl md:text-5xl font-extrabold text-gray-800 mb-8 mt-4 text-center tracking-tight"
-                data-lang="themeSelectorTitle">📚 請選擇複習主題</h1>
-            <div id="theme-list" class="flex flex-wrap justify-center gap-8 w-full max-w-7xl pb-10">
-                <div class="text-center text-gray-500 animate-pulse text-xl w-full" data-lang="themeLoading">正在讀取主題列表...
-                </div>
+    <div id="theme-selector" class="fixed inset-0 z-[100] hidden">
+        <div class="hm-wrap">
+            <header class="hm-header">
+                <div class="hm-kicker" data-lang="appTitle">互動複習大富翁</div>
+                <h1 class="hm-title" data-lang="themeSelectorTitle">📚 請選擇遊玩主題</h1>
+            </header>
+            <div id="theme-list" class="hm-grid">
+                <div class="hm-status" data-lang="themeLoading">正在讀取主題列表...</div>
             </div>
 
-            <!-- 新增：主題創作按鈕 -->
-            <div class="mt-8">
-                <a href="./tool_theme_creator.html"
-                    class="flex items-center gap-2 bg-white px-6 py-3 rounded-2xl shadow-md hover:shadow-lg transition-all text-indigo-600 font-bold border border-indigo-100 hover:scale-105">
-                    🎨 創作新主題
-                </a>
+            <!-- 主題創作入口 (老師用，次要按鈕) -->
+            <div class="hm-footer">
+                <a href="./tool_theme_creator.html" class="hm-creator">🎨 創作新主題</a>
             </div>
         </div>
     </div>
@@ -486,27 +489,6 @@
     </div>
     <div id="nickname-tooltip"
         class="fixed bg-black/80 text-white text-sm px-3 py-1.5 rounded-lg pointer-events-none z-[110] hidden transition-opacity">
-    </div>
-
-    <!-- PWA Install Prompt -->
-    <button id="pwa-install-btn"
-        class="fixed bottom-6 left-1/2 -translate-x-1/2 z-[200] hidden bg-indigo-600 text-white px-6 py-3 rounded-full font-bold shadow-2xl flex items-center gap-2 animate-bounce hover:bg-indigo-700 transition-colors">
-        📲 安裝 App (Install)
-    </button>
-
-    <div id="ios-install-hint"
-        class="fixed bottom-0 left-0 right-0 p-4 bg-white/95 backdrop-blur-md shadow-[0_-5px_20px_rgba(0,0,0,0.1)] z-[200] hidden flex-col items-center text-center pb-8 rounded-t-3xl border-t border-gray-200">
-        <button onclick="document.getElementById('ios-install-hint').classList.add('hidden')"
-            class="absolute top-2 right-4 text-gray-400 font-bold text-xl">×</button>
-        <p class="font-bold text-gray-800 mb-2 text-lg">安裝到主畫面</p>
-        <div class="flex items-center gap-2 text-gray-600 text-sm">
-            點擊瀏覽器下方的 <img
-                src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' viewBox='0 0 24 24' fill='none' stroke='%233b82f6' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 12v8a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-8'/%3E%3Cpolyline points='16 6 12 2 8 6'/%3E%3Cline x1='12' y1='2' x2='12' y2='15'/%3E%3C/svg%3E"
-                class="w-6 h-6 inline"> 分享按鈕
-        </div>
-        <div class="flex items-center gap-2 text-gray-600 text-sm mt-1">
-            然後選擇 <span class="font-bold text-gray-800">加入主畫面 (Add to Home Screen)</span> ➕
-        </div>
     </div>
 
     <!-- PART 4: 核心腳本 -->
