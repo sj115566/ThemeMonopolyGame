@@ -8,7 +8,7 @@
     <title>互動複習大富翁</title>
 
     <!-- PWA 設定 -->
-    <link rel="manifest" href="/manifest.json">
+    <!-- PWA manifest 由 vite-plugin-pwa 於 build 時自動注入 (./manifest.webmanifest)，勿在此手寫 -->
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="theme-color" content="#c3d3c2">
@@ -536,6 +536,8 @@
             img.src = String(src ?? '');
             return img;
         }
+        // 其他玩家頭像缺失時的備用圖 (實際存在於 public/modules/formosa/img/)
+        const FALLBACK_AVATAR_URL = './modules/formosa/img/avatar_bear.png';
         const NO_IMAGE_SVG = 'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%22100%22><rect width=%22100%25%22 height=%22100%25%22 fill=%22%23eee%22/><text x=%2250%25%22 y=%2250%25%22 dominant-baseline=%22middle%22 text-anchor=%22middle%22 fill=%22%23aaa%22>No Image</text></svg>';
 
         const $ = (id) => document.getElementById(id);
@@ -620,15 +622,20 @@
         async function initThemeSelector() {
             dom.selector.classList.remove('hidden');
 
+            // 本地與雲端清單各自保存；任一邊先回來或更新時，都以兩份合併重畫，
+            // 避免後回來的一方覆蓋先回來的一方 (例如雲端卡片被本地清單蓋掉)
+            let localList = [], cloudList = [];
+            const rerender = () => renderCombinedThemes(localList, cloudList);
+
             // 讀取本地主題
-            let localList = [];
             try {
                 const script = document.createElement('script');
                 script.src = './modules/theme_list.js';
                 script.onload = () => {
                     localList = window.AVAILABLE_THEMES || [];
-                    renderCombinedThemes(localList);
+                    rerender();
                 };
+                script.onerror = () => console.error("Local theme list load failed", script.src);
                 document.body.appendChild(script);
             } catch (e) { console.error("Local theme list load failed", e); }
 
@@ -639,8 +646,8 @@
                 const themesRef = ref(db, 'available_themes');
                 const snapshot = await get(themesRef);
                 if (snapshot.exists()) {
-                    const cloudThemes = Object.values(snapshot.val());
-                    renderCombinedThemes(localList, cloudThemes);
+                    cloudList = Object.values(snapshot.val());
+                    rerender();
                 }
             } catch (e) { console.error("Cloud theme list load failed", e); }
         }
@@ -1155,13 +1162,13 @@
             for (let pid in allPlayersData) {
                 if (pid === userId || !allPlayersData[pid].isOnline) continue;
                 const p = allPlayersData[pid], c = CURRENT_THEME_CONFIG.BOARD_COORDINATES[p.currentSquare];
-                const avatarUrl = CURRENT_THEME_CONFIG.ASSETS.AVATARS[p.avatar] || './avatar_bear.png';
+                const avatarUrl = CURRENT_THEME_CONFIG.ASSETS.AVATARS[p.avatar] || FALLBACK_AVATAR_URL;
                 otherPlayers.push({ currentSquare: p.currentSquare, avatarUrl, nickname: p.nickname });
                 if (c) {
                     const s = document.createElement('div'); s.className = 'shadow-avatar'; s.style.top = c.top; s.style.left = c.left;
                     const offsetX = (parseInt(pid.substr(0, 2), 36) % 20) - 10;
                     s.style.transform = `translate(-50%, -50%) translate(${offsetX}px, 20px)`;
-                    s.appendChild(createImg(avatarUrl, '', './avatar_bear.png'));
+                    s.appendChild(createImg(avatarUrl, '', FALLBACK_AVATAR_URL));
                     s.onclick = (e) => { e.stopPropagation(); showTooltip(e, p.nickname); };
                     dom.playersLayer.appendChild(s);
                 }

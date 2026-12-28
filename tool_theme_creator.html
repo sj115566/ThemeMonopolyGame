@@ -1090,7 +1090,7 @@ export default {
             div.className = 'flex gap-3 avatar-row p-3 bg-white/60 border border-indigo-50 rounded-2xl items-center shadow-sm hover:shadow-md transition-all relative group';
             div.innerHTML = `
                 <div class="flex-shrink-0 relative">
-                    <img class="w-12 h-12 rounded-xl border-2 border-white bg-gray-100 object-cover avatar-prev shadow-sm" src="${escapeHtml(f.startsWith('http') ? f : 'img/' + f)}">
+                    <img class="w-12 h-12 rounded-xl border-2 border-white bg-gray-100 object-cover avatar-prev shadow-sm" src="${escapeHtml(previewImgSrc(f))}">
                 </div>
                 <div class="flex-grow space-y-2">
                     <div class="flex items-center gap-2">
@@ -1110,7 +1110,7 @@ export default {
             const prevImg = div.querySelector('.avatar-prev');
             fileInput.addEventListener('input', () => {
                 const val = fileInput.value.trim();
-                prevImg.src = val.startsWith('http') ? val : (val ? 'img/' + val : '');
+                prevImg.src = previewImgSrc(val);
                 generateAll();
             });
             div.querySelector('.avatar-key').addEventListener('input', generateAll);
@@ -1159,6 +1159,16 @@ export default {
             return "img/" + s;
         };
 
+        // 僅供「編輯器內預覽」使用：相對路徑 (例如 avatar_bear.png / img/map_background.png)
+        // 以內建範本素材 modules/formosa/ 為基準解析；匯出的 theme.js 仍維持原本的相對路徑不變。
+        const PREVIEW_ASSET_BASE = './modules/formosa/';
+        function previewImgSrc(s) {
+            const v = String(s ?? '').trim();
+            if (!v) return '';
+            if (/^(https?:|data:|blob:)/.test(v) || v.startsWith('./modules/') || v.startsWith('modules/')) return v;
+            return PREVIEW_ASSET_BASE + normalizeImgPath(v);
+        }
+
         const normalizeSoundPath = (s) => {
             if (!s) return "";
             if (s.startsWith('http') || s.startsWith('data:') || s.startsWith('sound/')) return s;
@@ -1193,7 +1203,7 @@ export default {
             const updatePrev = (id, prevId) => {
                 const val = getValWithDefault(id);
                 const el = document.getElementById(prevId);
-                if (el) el.src = val.startsWith('http') || val.startsWith('data:') ? val : (val ? val : '');
+                if (el) el.src = previewImgSrc(val);
             };
             updatePrev('img-mapBg', 'prev-mapBg');
             updatePrev('img-guideNPC', 'prev-guideNPC');
