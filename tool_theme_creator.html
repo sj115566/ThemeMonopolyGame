@@ -1076,6 +1076,7 @@ export default {
         import { FIREBASE_CONFIG, ADMIN_UID } from './global_config.js';
         import { Board3D, LANDMARK_TYPES } from './src/board3d.js';
         import { escapeHtml, jsString } from './src/security.js';
+        import { isGoogleVerified, toTeacherUser, baseRole } from './src/teacher_auth.js';
 
         // --- Firebase 初始化 (單例：避免重複 initializeApp 造成 app/duplicate-app 錯誤) ---
         if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
@@ -1084,7 +1085,7 @@ export default {
         const auth = firebase.auth();
 
         // ===================== 教師身分 (Google 登入 + RTDB 白名單) =====================
-        // 角色：guest(未登入) / unverified(非 Google 或未驗證) / applicant(可申請) / pending(申請中) / teacher / admin
+        // 角色：guest(未登入或學生端匿名 session) / unverified(非 Google 或未驗證) / applicant(可申請) / pending(申請中) / teacher / admin
         const authState = { user: null, role: 'guest', request: null };
         const ROLE_BADGE = {
             guest: ['訪客', 'bg-gray-100 text-gray-600'],
@@ -1097,10 +1098,6 @@ export default {
         const googleProvider = new firebase.auth.GoogleAuthProvider();
         googleProvider.setCustomParameters({ prompt: 'select_account' });
 
-        function isGoogleVerified(u) {
-            return !!u && !u.isAnonymous && u.emailVerified === true
-                && (u.providerData || []).some(p => p && p.providerId === 'google.com');
-        }
         function canPublish() { return authState.role === 'teacher' || authState.role === 'admin'; }
         // 與 database.rules.json 的 $themeId 規則一致
         const THEME_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
@@ -1147,9 +1144,8 @@ export default {
         }
 
         async function resolveRole(u) {
-            if (!u) return { role: 'guest', request: null };
-            if (!isGoogleVerified(u)) return { role: 'unverified', request: null };
-            if (u.uid === ADMIN_UID) return { role: 'admin', request: null };
+            const base = baseRole(u, ADMIN_UID);
+            if (base) return { role: base, request: null };
             try {
                 const t = await db.ref(`teachers/${u.uid}`).get();
                 if (t.val() === true) return { role: 'teacher', request: null };
@@ -1208,14 +1204,16 @@ export default {
         }
         const isStillAdmin = () => authState.role === 'admin' && auth.currentUser?.uid === ADMIN_UID;
 
-        auth.onAuthStateChanged(async (u) => {
-            authState.user = u || null;
+        auth.onAuthStateChanged(async (rawUser) => {
+            // 匿名帳號 (學生端遊玩留下的 session) 視為訪客；不登出它，以免影響學生端
+            const u = toTeacherUser(rawUser);
+            authState.user = u;
             // 先降為訪客並更新 UI，避免切換帳號期間沿用上一個帳號的角色
             authState.role = 'guest';
             authState.request = null;
             renderAuthUI();
             const { role, request } = await resolveRole(u);
-            if (authState.user !== (u || null)) return; // 期間已切換帳號
+            if (authState.user !== u) return; // 期間已切換帳號
             authState.role = role;
             authState.request = request;
             renderAuthUI();
