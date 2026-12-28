@@ -330,7 +330,7 @@
                             <div id="scene3d-options-wrap" class="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-indigo-100/80 transition-opacity">
                                 <div class="space-y-2">
                                     <label class="text-sm font-bold text-gray-700">🏝️ 3D 島嶼場景風格</label>
-                                    <select id="scene3d-biome" onchange="generateAll()"
+                                    <select id="scene3d-biome" onchange="onScene3dBiomeChange()"
                                         class="w-full p-3 rounded-xl input-stylish bg-white">
                                         <option value="auto_lowpoly" selected>✨ 依底圖自動生成 Low-Poly 3D 島 (純 Three.js，推薦！)</option>
                                         <option value="auto_relief">🏔️ 依底圖自動生成 3D 浮雕插畫島 (保留原圖貼圖)</option>
@@ -442,7 +442,7 @@
                     </div>
 
                     <div id="map-preview-container" class="map-container shadow-2xl">
-                        <img id="map-preview" class="w-full min-h-[400px] object-cover"
+                        <img id="map-preview" crossorigin="anonymous" class="w-full min-h-[400px] object-cover"
                             src="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' width='800' height='600'><rect width='100%' height='100%' fill='%23f1f5f9'/><text x='50%' y='50%' dominant-baseline='middle' text-anchor='middle' font-family='sans-serif' font-size='20' fill='%2394a3b8'>請上傳地圖背景或輸入 AI 提示</text></svg>">
                         <div id="map-points-layer" class="absolute inset-0"></div>
                     </div>
@@ -508,6 +508,49 @@
                                 <input type="checkbox" id="blueprint-circuit" onchange="onBlueprintParamChange()" class="w-4 h-4 accent-indigo-600 rounded">
                                 ⚡ 啟用發光電路連線
                             </label>
+                        </div>
+
+                        <!-- 零 AI 純演算法手動微調：去背靈敏度 / 吸取海水色 / 底圖模式 -->
+                        <div id="island-tuning-panel" class="bg-white/70 p-3 rounded-xl border border-indigo-100 space-y-3 text-xs">
+                            <div class="flex flex-wrap items-center justify-between gap-2">
+                                <span class="font-bold text-indigo-900">🧮 零 AI 島嶼輪廓微調（純演算法，調整後即時重算並寫入匯出 / 發佈設定）</span>
+                                <span id="island-diag" class="font-mono text-[11px] text-gray-500" aria-live="polite"></span>
+                            </div>
+                            <div id="island-cors-warning" role="alert"
+                                class="hidden p-2.5 rounded-lg border-2 border-amber-500 bg-amber-50 text-amber-900 font-bold leading-relaxed"></div>
+                            <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                <div class="flex items-center gap-2">
+                                    <label for="island-water-threshold" class="font-bold text-gray-700 whitespace-nowrap">🌊 去背靈敏度</label>
+                                    <input type="range" id="island-water-threshold" min="15" max="90" step="1" value="46"
+                                        oninput="onIslandTuningChange('threshold')" class="flex-grow accent-indigo-600"
+                                        aria-describedby="island-water-threshold-val">
+                                    <span id="island-water-threshold-val" class="font-mono text-indigo-700 font-bold w-8 text-right">46</span>
+                                </div>
+                                <div class="flex items-center gap-2 flex-wrap">
+                                    <span class="font-bold text-gray-700 whitespace-nowrap">🎯 海水色</span>
+                                    <span id="island-water-swatch" title="自動偵測"
+                                        class="inline-block w-6 h-6 rounded-md border-2 border-gray-400" style="background:repeating-linear-gradient(45deg,#e5e7eb 0 4px,#fff 4px 8px)"></span>
+                                    <span id="island-water-swatch-label" class="font-mono text-gray-600">自動偵測</span>
+                                    <button type="button" id="btn-pick-water" onclick="toggleWaterPickMode()" aria-pressed="false"
+                                        class="px-2.5 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg font-bold shadow-sm transition-all">
+                                        點圖吸取
+                                    </button>
+                                    <button type="button" id="btn-clear-water" onclick="clearWaterSampleColor()"
+                                        class="px-2.5 py-1.5 bg-white hover:bg-gray-50 text-gray-700 border border-gray-300 rounded-lg font-bold transition-all">
+                                        清除（自動）
+                                    </button>
+                                </div>
+                                <div class="flex items-center gap-2">
+                                    <label for="island-crop-mode" class="font-bold text-gray-700 whitespace-nowrap">🖼️ 底圖模式</label>
+                                    <select id="island-crop-mode" onchange="onIslandTuningChange('mode')"
+                                        class="flex-grow p-1.5 rounded-lg border border-indigo-100 bg-white font-bold text-gray-700">
+                                        <option value="auto">自動偵測</option>
+                                        <option value="cutout">海島去背（切出海岸線）</option>
+                                        <option value="full_relief">滿版插畫浮雕（不切海、圓角軟邊）</option>
+                                    </select>
+                                </div>
+                            </div>
+                            <p id="island-pick-hint" class="hidden font-bold text-indigo-700">👆 吸取模式中：請在上方地圖底圖點一下「海面」位置（再按一次「點圖吸取」可取消）。</p>
                         </div>
 
                         <div class="bg-white/70 p-3 rounded-xl border border-indigo-100 space-y-3">
@@ -1106,7 +1149,7 @@ export default {
 
     <script type="module">
         import { FIREBASE_CONFIG, ADMIN_UID } from './global_config.js';
-        import { Board3D, LANDMARK_TYPES } from './src/board3d.js';
+        import { Board3D, LANDMARK_TYPES, normalizeScene3dConfig } from './src/board3d.js';
         import { escapeHtml, jsString } from './src/security.js';
         import { isGoogleVerified, toTeacherUser, baseRole } from './src/teacher_auth.js';
         import { toast, confirmDialog, promptDialog } from './src/creator_ui.js';
@@ -2442,7 +2485,8 @@ ${sfxArr.join(',\n')}
                 document.getElementById('allow-2d').checked = config.scene3d?.allow2D !== false;
                 document.getElementById('allow-3d').checked = config.scene3d?.allow3D !== false;
                 setVal('default-view', config.scene3d?.defaultView || '3d');
-                setVal('scene3d-biome', config.scene3d?.biome || 'diorama25d');
+                // 舊雲端主題未設 scene3d → 預設 auto_relief (依底圖浮雕島)；明確 diorama25d 者維持
+                setVal('scene3d-biome', normalizeScene3dConfig(config.scene3d, { hasGlb: Boolean(config.scene3d?.model) }).biome || config.scene3d?.blueprint?.surfaceStyle || 'auto_relief');
                 setVal('scene3d-model-url', config.scene3d?.model || '');
                 current3DBlueprint = config.scene3d?.blueprint || null;
                 syncBlueprintUI();
@@ -2642,6 +2686,7 @@ ${sfxArr.join(',\n')}
 
             const circEl = document.getElementById('blueprint-circuit');
             if (circEl) circEl.checked = Boolean(bp.circuitPath);
+            syncIslandTuningUI();
 
             const listEl = document.getElementById('blueprint-landmarks-list');
             if (!listEl) return;
@@ -2675,6 +2720,205 @@ ${sfxArr.join(',\n')}
             generateAll();
             if (creatorBoard3D) refresh3DPreview();
         }
+
+        // --- 零 AI 純演算法島嶼輪廓微調 (waterThreshold / waterSampleColor / islandCropMode) ---
+        let waterPickMode = false;
+        let tuningRefreshTimer = null;
+        const TUNING_DEFAULT_THRESHOLD = 46;
+
+        function scheduleTuningRefresh(delay = 140) {
+            clearTimeout(tuningRefreshTimer);
+            tuningRefreshTimer = setTimeout(() => { refresh3DPreview(); }, delay);
+        }
+
+        function syncIslandTuningUI() {
+            const bp = current3DBlueprint || {};
+            const th = Number.isFinite(Number(bp.waterThreshold)) ? Number(bp.waterThreshold) : TUNING_DEFAULT_THRESHOLD;
+            const thEl = document.getElementById('island-water-threshold');
+            const thVal = document.getElementById('island-water-threshold-val');
+            if (thEl) thEl.value = th;
+            if (thVal) thVal.textContent = String(th);
+            const modeEl = document.getElementById('island-crop-mode');
+            if (modeEl) modeEl.value = ['auto', 'cutout', 'full_relief'].includes(bp.islandCropMode) ? bp.islandCropMode : 'auto';
+            const sw = document.getElementById('island-water-swatch');
+            const swl = document.getElementById('island-water-swatch-label');
+            const c = Array.isArray(bp.waterSampleColor) && bp.waterSampleColor.length === 3 ? bp.waterSampleColor : null;
+            if (sw) {
+                sw.style.background = c ? `rgb(${c[0]}, ${c[1]}, ${c[2]})` : 'repeating-linear-gradient(45deg,#e5e7eb 0 4px,#fff 4px 8px)';
+                sw.title = c ? `RGB ${c.join(', ')}` : '自動偵測';
+            }
+            if (swl) swl.textContent = c ? '#' + c.map(v => v.toString(16).padStart(2, '0')).join('') : '自動偵測';
+            const clr = document.getElementById('btn-clear-water');
+            if (clr) clr.disabled = !c;
+        }
+
+        function onIslandTuningChange(kind) {
+            const bp = ensureBlueprintObj();
+            if (kind === 'threshold') {
+                const v = Math.max(15, Math.min(90, Math.round(Number(document.getElementById('island-water-threshold')?.value) || TUNING_DEFAULT_THRESHOLD)));
+                if (v === TUNING_DEFAULT_THRESHOLD) delete bp.waterThreshold;
+                else bp.waterThreshold = v;
+                const thVal = document.getElementById('island-water-threshold-val');
+                if (thVal) thVal.textContent = String(v);
+            } else if (kind === 'mode') {
+                const m = document.getElementById('island-crop-mode')?.value || 'auto';
+                if (m === 'auto') delete bp.islandCropMode;
+                else bp.islandCropMode = m;
+            }
+            generateAll();
+            scheduleTuningRefresh(kind === 'threshold' ? 160 : 0);
+        }
+
+        function setWaterPickMode(on) {
+            waterPickMode = Boolean(on);
+            const btn = document.getElementById('btn-pick-water');
+            const hint = document.getElementById('island-pick-hint');
+            if (btn) {
+                btn.setAttribute('aria-pressed', waterPickMode ? 'true' : 'false');
+                btn.textContent = waterPickMode ? '取消吸取' : '點圖吸取';
+            }
+            if (hint) hint.classList.toggle('hidden', !waterPickMode);
+            if (dom.pointsLayer) dom.pointsLayer.style.cursor = waterPickMode ? 'crosshair' : '';
+        }
+
+        function toggleWaterPickMode() {
+            const src = dom.mapImg?.src || '';
+            if (!waterPickMode && (!src || src.startsWith('data:image/svg+xml'))) {
+                showIslandWarning('請先上傳或生成地圖底圖，再點圖吸取海水色。');
+                return;
+            }
+            setWaterPickMode(!waterPickMode);
+        }
+
+        /** 讀取地圖底圖在 (fx, fy ∈ 0..1) 位置附近 3×3 的平均色；跨網域無 CORS 時回傳 null */
+        function sampleMapColorAt(fx, fy) {
+            const img = dom.mapImg;
+            if (!img || !img.naturalWidth) return null;
+            try {
+                const W = 192;
+                const H = Math.max(1, Math.round(W * img.naturalHeight / img.naturalWidth));
+                const c = document.createElement('canvas');
+                c.width = W; c.height = H;
+                const ctx = c.getContext('2d', { willReadFrequently: true });
+                ctx.drawImage(img, 0, 0, W, H);
+                const x = Math.max(1, Math.min(W - 2, Math.round(fx * (W - 1))));
+                const y = Math.max(1, Math.min(H - 2, Math.round(fy * (H - 1))));
+                const d = ctx.getImageData(x - 1, y - 1, 3, 3).data;
+                let r = 0, g = 0, b = 0;
+                for (let i = 0; i < 9; i++) { r += d[i * 4]; g += d[i * 4 + 1]; b += d[i * 4 + 2]; }
+                return [Math.round(r / 9), Math.round(g / 9), Math.round(b / 9)];
+            } catch (_) {
+                return null;
+            }
+        }
+
+        function pickWaterColorFromEvent(e) {
+            const r = dom.mapContainer.getBoundingClientRect();
+            const fx = (e.clientX - r.left) / r.width;
+            const fy = (e.clientY - r.top) / r.height;
+            const rgb = sampleMapColorAt(fx, fy);
+            setWaterPickMode(false);
+            if (!rgb) {
+                showIslandWarning('⚠️ 無法讀取這張底圖的像素（外部網址未開放 CORS），所以不能吸取海水色。請改用「方法 A 上傳圖檔」。');
+                return;
+            }
+            const bp = ensureBlueprintObj();
+            bp.waterSampleColor = rgb;
+            syncIslandTuningUI();
+            generateAll();
+            refresh3DPreview();
+        }
+
+        function clearWaterSampleColor() {
+            if (current3DBlueprint) delete current3DBlueprint.waterSampleColor;
+            setWaterPickMode(false);
+            syncIslandTuningUI();
+            generateAll();
+            if (creatorBoard3D) refresh3DPreview();
+        }
+
+        function showIslandWarning(msg) {
+            const el = document.getElementById('island-cors-warning');
+            if (!el) return;
+            el.textContent = msg || '';
+            el.classList.toggle('hidden', !msg);
+        }
+
+        const ISLAND_MODE_LABEL = {
+            cutout: '海島去背', full_relief: '滿版插畫浮雕', diorama25d: '2.5D 桌遊浮島', biome: '制式生態島', glb: '自訂 GLB 模型',
+        };
+        const ISLAND_REASON_LABEL = {
+            island: '外框偵測到連通海域', 'low-water': '連通海域過少', 'noisy-border': '外框色彩變異過大',
+            'manual-cutout': '手動指定', 'manual-full-relief': '手動指定',
+        };
+
+        function renderIslandDiagnostics(diag, { biome3d = '' } = {}) {
+            const diagEl = document.getElementById('island-diag');
+            const isAuto = biome3d === 'auto_lowpoly' || biome3d === 'auto_relief';
+            if (!diag || !isAuto) {
+                if (diagEl) diagEl.textContent = '';
+                showIslandWarning('');
+                return;
+            }
+            if (diag.status === 'cors-blocked') {
+                if (diagEl) diagEl.textContent = '判斷：無法分析（CORS）';
+                showIslandWarning('⚠️ 此外部底圖網址未開放 CORS，瀏覽器禁止讀取像素，無法依底圖長出 3D 島，目前 3D 預覽只會顯示無貼圖的備援方塊（2D 地圖不受影響）。請改用「方法 A 上傳圖檔」，或請管理員對 Storage bucket 套用 firebase-cors.json。');
+                return;
+            }
+            if (diag.status === 'load-failed') {
+                if (diagEl) diagEl.textContent = '判斷：底圖載入失敗';
+                showIslandWarning('⚠️ 底圖網址無法載入，3D 預覽改用備援方塊。請確認圖片網址是否正確。');
+                return;
+            }
+            if (diag.status === 'no-image') {
+                if (diagEl) diagEl.textContent = '判斷：尚未放入底圖';
+                showIslandWarning('');
+                return;
+            }
+            showIslandWarning('');
+            if (diagEl && diag.mode) {
+                const parts = [`判斷：${ISLAND_MODE_LABEL[diag.mode] || diag.mode}`];
+                if (diag.reason && ISLAND_REASON_LABEL[diag.reason]) parts.push(ISLAND_REASON_LABEL[diag.reason]);
+                if (Number.isFinite(diag.waterFraction)) parts.push(`海域 ${Math.round(diag.waterFraction * 100)}%`);
+                if (Number.isFinite(diag.borderShare)) parts.push(`外框主色 ${Math.round(diag.borderShare * 100)}%`);
+                diagEl.textContent = parts.join(' · ');
+            }
+        }
+
+        // 地圖底圖：crossorigin="anonymous" 讓 3D 像素分析共用同一份 CORS 快取；
+        // 外部圖真的沒開 CORS 時退回一般載入 (2D 仍正常顯示)，換新圖時自動恢復 CORS 模式
+        (function setupMapPreviewCors() {
+            const img = dom.mapImg;
+            if (!img) return;
+            img.addEventListener('error', () => {
+                const src = img.getAttribute('src') || '';
+                if (img.getAttribute('crossorigin') !== null && src && !src.startsWith('data:') && !src.startsWith('blob:')) {
+                    img.dataset.noCorsSrc = src;
+                    img.removeAttribute('crossorigin');
+                }
+            });
+            new MutationObserver(() => {
+                const src = img.getAttribute('src') || '';
+                if (img.getAttribute('crossorigin') === null && src !== img.dataset.noCorsSrc) {
+                    img.setAttribute('crossorigin', 'anonymous');
+                }
+            }).observe(img, { attributes: true, attributeFilter: ['src'] });
+        })();
+
+        function onScene3dBiomeChange() {
+            const biome3d = getVal('scene3d-biome') || 'auto_lowpoly';
+            // 舊 AI 藍圖的 surfaceStyle 跟著下拉選單走，避免匯出後被舊值蓋掉
+            if (current3DBlueprint && (biome3d === 'auto_lowpoly' || biome3d === 'auto_relief')) {
+                current3DBlueprint.surfaceStyle = biome3d;
+            }
+            generateAll();
+            if (creatorBoard3D) refresh3DPreview();
+        }
+
+        window.onScene3dBiomeChange = onScene3dBiomeChange;
+        window.onIslandTuningChange = onIslandTuningChange;
+        window.toggleWaterPickMode = toggleWaterPickMode;
+        window.clearWaterSampleColor = clearWaterSampleColor;
 
         function addManualLandmark() {
             const type = document.getElementById('add-lm-type')?.value || 'castle';
@@ -2750,6 +2994,7 @@ ${sfxArr.join(',\n')}
                 scene3d,
             });
             creatorBoard3D.syncTiles(mapItems, {});
+            renderIslandDiagnostics(creatorBoard3D.lastIslandDiagnostics, { biome3d: model3dUrl ? 'glb' : biome3d });
         }
 
         async function aiGenerate3DBlueprint() {
@@ -2812,7 +3057,11 @@ ${sfxArr.join(',\n')}
                     }))
                 : [];
 
+            const prevTuning = current3DBlueprint || {};
             current3DBlueprint = {
+                ...(prevTuning.waterThreshold !== undefined ? { waterThreshold: prevTuning.waterThreshold } : {}),
+                ...(prevTuning.waterSampleColor ? { waterSampleColor: prevTuning.waterSampleColor } : {}),
+                ...(prevTuning.islandCropMode ? { islandCropMode: prevTuning.islandCropMode } : {}),
                 surfaceStyle: res.surfaceStyle === 'auto_relief' ? 'auto_relief' : 'auto_lowpoly',
                 elevationScale: Math.max(0.4, Math.min(2.0, Number(res.elevationScale) || 1.0)),
                 circuitPath: Boolean(res.circuitPath),
@@ -2889,6 +3138,7 @@ ${sfxArr.join(',\n')}
 
             // 座標點擊處理
             dom.pointsLayer.addEventListener('click', e => {
+                if (waterPickMode) { pickWaterColorFromEvent(e); return; }
                 const limit = 20;
                 if (coordinates.length >= limit) return alert(`已達 ${limit} 個點的上限`);
                 const r = dom.mapContainer.getBoundingClientRect();

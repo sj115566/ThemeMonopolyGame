@@ -2,6 +2,18 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import {
+    ISLAND_GRID,
+    DEFAULT_WATER_THRESHOLD,
+    computeIslandField,
+    sampleField,
+    smoothstep,
+    normalizeRgb,
+    bakeLambertVertexColors,
+    normalizeScene3dConfig,
+} from './island_mask.js';
+
+export { normalizeScene3dConfig };
 
 const DEFAULT_CAM_POS = new THREE.Vector3(0, 16.5, 16.5);
 const DEFAULT_CAM_TARGET = new THREE.Vector3(0, 0.5, 0);
@@ -829,8 +841,9 @@ function bakeAndMergeStaticGroup(root, {
             obj.geometry?.isBufferGeometry &&
             !Array.isArray(mat) && mat && !mat.transparent && !isTextured &&
             obj.matrixWorld.determinant() > 0 &&
-            Object.keys(obj.geometry.morphAttributes || {}).length === 0 &&
-            obj.geometry.groups.length <= 1;
+            Object.keys(obj.geometry.morphAttributes || {}).length === 0;
+        // 單一材質時 geometry.groups (Cone/Cylinder 側面+底蓋) 對渲染無影響，可安全合併；
+        // 多材質陣列已在上方排除
 
         if (canMerge) {
             candidates.push({ obj, isFloat });
@@ -946,6 +959,7 @@ export class Board3D {
         onAutoFallback2D = null,
         onContextLost = null,
         onContextRestored = null,
+        onIslandDiagnostics = null,
     } = {}) {
         this.container = container;
         this.onTileClick = onTileClick;
@@ -954,6 +968,11 @@ export class Board3D {
         this.onAutoFallback2D = onAutoFallback2D;
         this.onContextLost = onContextLost;
         this.onContextRestored = onContextRestored;
+        this.onIslandDiagnostics = onIslandDiagnostics;
+        // 純演算法建島快取：底圖像素 (依 URL) 與高度場 (依參數)；畫質切換/拉桿重算不必重抓圖
+        this._mapPixelCache = new Map();
+        this._islandFieldCache = new Map();
+        this.lastIslandDiagnostics = null;
 
         const manualOverride = (quality && quality !== 'auto' && QUALITY_PRESETS[quality]) ? quality : null;
         this.manualQuality = Boolean(manualOverride);
@@ -1732,17 +1751,23 @@ export class Board3D {
         const bp = scene3d.blueprint || null;
 
         if (glbUrl) {
+            this._setIslandDiagnostics({ status: 'ok', mode: 'glb', reason: 'model' });
             await this._loadGLBIsland(glbUrl, coords);
         } else if (
             scene3d.mode === 'auto3d' ||
             resolvedScene.biomeKey === 'auto_lowpoly' ||
             resolvedScene.biomeKey === 'auto_relief'
         ) {
-            const style = bp?.surfaceStyle || (resolvedScene.biomeKey === 'auto_relief' ? 'auto_relief' : 'auto_lowpoly');
+            // 下拉選單明確選了 auto_lowpoly / auto_relief 時以選單為準 (舊 AI 藍圖的 surfaceStyle 不可蓋掉)
+            const style = (resolvedScene.biomeKey === 'auto_relief' || resolvedScene.biomeKey === 'auto_lowpoly')
+                ? resolvedScene.biomeKey
+                : (bp?.surfaceStyle === 'auto_relief' ? 'auto_relief' : 'auto_lowpoly');
             await this._buildAutoImageIsland(style, mapBgUrl, coords, bp, scene3d);
         } else if (resolvedScene.biomeKey === 'diorama25d' || scene3d.mode === 'diorama25d') {
+            this._setIslandDiagnostics({ status: 'ok', mode: 'diorama25d', reason: 'configured' });
             await this._buildDiorama25D(mapBgUrl, coords, bp);
         } else {
+            this._setIslandDiagnostics({ status: 'ok', mode: 'biome', reason: resolvedScene.biomeKey });
             await this._buildProceduralBiomeIsland(resolvedScene.biomeKey, resolvedScene.preset, coords, bp);
         }
 
@@ -1819,20 +1844,32 @@ export class Board3D {
         }
     }
 
-    async _analyzeMapImage(mapBgUrl, coords = [], blueprint = null) {
-        if (!mapBgUrl || mapBgUrl.startsWith('data:image/svg+xml')) return null;
+    /**
+     * 載入底圖並縮成 ISLAND_GRID×ISLAND_GRID 像素 (依 URL 快取，切換畫質/調整拉桿不重抓圖)。
+     * 回傳 { status: 'ok' | 'no-image' | 'cors-blocked' | 'load-failed', pixels?, aspect? }
+     */
+    async _loadMapPixels(mapBgUrl) {
+        if (!mapBgUrl || mapBgUrl.startsWith('data:image/svg+xml')) return { status: 'no-image' };
+        const cached = this._mapPixelCache.get(mapBgUrl);
+        if (cached) return cached;
 
-        const img = await new Promise((resolve) => {
+        const isLocalData = mapBgUrl.startsWith('data:') || mapBgUrl.startsWith('blob:');
+        const loadImg = (cors) => new Promise((resolve) => {
             const image = new Image();
-            if (!mapBgUrl.startsWith('data:')) image.crossOrigin = 'anonymous';
-            image.onload = () => resolve(image);
+            if (cors) image.crossOrigin = 'anonymous';
+            image.onload = () => resolve(image.naturalWidth && image.naturalHeight ? image : null);
             image.onerror = () => resolve(null);
             image.src = mapBgUrl;
         });
-        if (!img || !img.naturalWidth || !img.naturalHeight) return null;
+        const img = await loadImg(!isLocalData);
+        if (!img) {
+            // 區分「外部圖未開 CORS」與「網址根本載不到」，供教師工具顯示清楚的 inline 警告
+            if (!isLocalData && await loadImg(false)) return { status: 'cors-blocked' };
+            return { status: 'load-failed' };
+        }
 
-        const gridW = 64;
-        const gridH = 64;
+        const gridW = ISLAND_GRID;
+        const gridH = ISLAND_GRID;
         let pixels;
         try {
             const canvas = document.createElement('canvas');
@@ -1843,134 +1880,91 @@ export class Board3D {
             pixels = ctx.getImageData(0, 0, gridW, gridH).data;
         } catch (err) {
             console.warn('Map pixel analysis blocked (CORS), falling back to 2.5D diorama:', err);
+            return { status: 'cors-blocked' };
+        }
+        const entry = { status: 'ok', pixels, gridW, gridH, aspect: img.naturalWidth / img.naturalHeight };
+        this._mapPixelCache.set(mapBgUrl, entry);
+        while (this._mapPixelCache.size > 3) this._mapPixelCache.delete(this._mapPixelCache.keys().next().value);
+        return entry;
+    }
+
+    async _analyzeMapImage(mapBgUrl, coords = [], blueprint = null) {
+        const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        const src = await this._loadMapPixels(mapBgUrl);
+        if (src.status !== 'ok') {
+            this._setIslandDiagnostics({ status: src.status, mode: 'diorama25d', reason: src.status });
             return null;
         }
-
-        const borderR = [], borderG = [], borderB = [];
-        for (let y = 0; y < gridH; y++) {
-            for (let x = 0; x < gridW; x++) {
-                if (x < 2 || x >= gridW - 2 || y < 2 || y >= gridH - 2) {
-                    const idx = (y * gridW + x) * 4;
-                    if (pixels[idx + 3] > 20) {
-                        borderR.push(pixels[idx]);
-                        borderG.push(pixels[idx + 1]);
-                        borderB.push(pixels[idx + 2]);
-                    }
-                }
-            }
-        }
-        const median = (arr, def) => {
-            if (!arr.length) return def;
-            const s = arr.slice().sort((a, b) => a - b);
-            return s[Math.floor(s.length / 2)];
+        const opts = {
+            coords,
+            waterThreshold: blueprint?.waterThreshold ?? DEFAULT_WATER_THRESHOLD,
+            waterSampleColor: blueprint?.waterSampleColor ?? null,
+            islandCropMode: blueprint?.islandCropMode ?? 'auto',
+            elevationScale: blueprint?.elevationScale ?? 1.0,
         };
-        const bgR = median(borderR, 120);
-        const bgG = median(borderG, 185);
-        const bgB = median(borderB, 200);
-        const borderIsAquatic = bgB >= bgR * 1.04;
-
-        const thresh = blueprint?.waterThreshold ?? 46;
-        const rawLand = new Uint8Array(gridW * gridH);
-        for (let i = 0; i < gridW * gridH; i++) {
-            const r = pixels[i * 4];
-            const g = pixels[i * 4 + 1];
-            const b = pixels[i * 4 + 2];
-            const a = pixels[i * 4 + 3];
-            if (a < 40) {
-                rawLand[i] = 0;
-                continue;
-            }
-            const dBg = Math.hypot(r - bgR, g - bgG, b - bgB);
-            const looksBlueWater = borderIsAquatic && b > r * 1.12 && b > g * 0.96 && dBg < 76;
-            const isWater = dBg < thresh || looksBlueWater;
-            rawLand[i] = isWater ? 0 : 1;
-        }
-
-        const landMask = new Uint8Array(gridW * gridH);
-        for (let y = 0; y < gridH; y++) {
-            for (let x = 0; x < gridW; x++) {
-                let sum = 0, cnt = 0;
-                for (let dy = -1; dy <= 1; dy++) {
-                    for (let dx = -1; dx <= 1; dx++) {
-                        const nx = x + dx, ny = y + dy;
-                        if (nx >= 0 && nx < gridW && ny >= 0 && ny < gridH) {
-                            sum += rawLand[ny * gridW + nx];
-                            cnt++;
-                        }
-                    }
-                }
-                landMask[y * gridW + x] = sum >= Math.ceil(cnt / 2) ? 1 : 0;
-            }
-        }
-
-        for (const c of coords) {
-            const cx = Math.round(((parseFloat(c.left) || 50) / 100) * (gridW - 1));
-            const cy = Math.round(((parseFloat(c.top) || 50) / 100) * (gridH - 1));
-            for (let dy = -2; dy <= 2; dy++) {
-                for (let dx = -2; dx <= 2; dx++) {
-                    if (dx * dx + dy * dy <= 6) {
-                        const nx = cx + dx, ny = cy + dy;
-                        if (nx >= 0 && nx < gridW && ny >= 0 && ny < gridH) {
-                            landMask[ny * gridW + nx] = 1;
-                        }
-                    }
-                }
-            }
-        }
-
-        const distInland = new Float32Array(gridW * gridH);
-        const INF = 999;
-        for (let y = 0; y < gridH; y++) {
-            for (let x = 0; x < gridW; x++) {
-                const i = y * gridW + x;
-                const onEdge = x === 0 || y === 0 || x === gridW - 1 || y === gridH - 1;
-                distInland[i] = landMask[i] ? (onEdge ? 0.5 : INF) : 0;
-            }
-        }
-        for (let y = 0; y < gridH; y++) {
-            for (let x = 0; x < gridW; x++) {
-                const i = y * gridW + x;
-                if (!landMask[i]) continue;
-                let d = distInland[i];
-                if (x > 0) d = Math.min(d, distInland[i - 1] + 1);
-                if (y > 0) d = Math.min(d, distInland[i - gridW] + 1);
-                if (x > 0 && y > 0) d = Math.min(d, distInland[i - gridW - 1] + 1.414);
-                if (x < gridW - 1 && y > 0) d = Math.min(d, distInland[i - gridW + 1] + 1.414);
-                distInland[i] = d;
-            }
-        }
-        for (let y = gridH - 1; y >= 0; y--) {
-            for (let x = gridW - 1; x >= 0; x--) {
-                const i = y * gridW + x;
-                if (!landMask[i]) continue;
-                let d = distInland[i];
-                if (x < gridW - 1) d = Math.min(d, distInland[i + 1] + 1);
-                if (y < gridH - 1) d = Math.min(d, distInland[i + gridW] + 1);
-                if (x < gridW - 1 && y < gridH - 1) d = Math.min(d, distInland[i + gridW + 1] + 1.414);
-                if (x > 0 && y < gridH - 1) d = Math.min(d, distInland[i + gridW - 1] + 1.414);
-                distInland[i] = d;
-            }
+        const key = [
+            mapBgUrl.length > 256 ? `${mapBgUrl.length}:${mapBgUrl.slice(0, 96)}:${mapBgUrl.slice(-96)}` : mapBgUrl,
+            opts.waterThreshold, JSON.stringify(normalizeRgb(opts.waterSampleColor)), opts.islandCropMode, opts.elevationScale,
+            (coords || []).map(c => `${c.left},${c.top}`).join(';'),
+        ].join('|');
+        let field = this._islandFieldCache.get(key);
+        const fromCache = Boolean(field);
+        if (!field) {
+            field = computeIslandField(src.pixels, src.gridW, src.gridH, opts);
+            this._islandFieldCache.set(key, field);
+            while (this._islandFieldCache.size > 6) this._islandFieldCache.delete(this._islandFieldCache.keys().next().value);
         }
 
         let detectedWaterHex = null;
-        if (borderIsAquatic) {
-            const col = new THREE.Color(bgR / 255, bgG / 255, bgB / 255);
+        if (field.mode === 'cutout' && field.aquatic && field.seedColor) {
+            const [r, g, b] = field.seedColor;
+            const col = new THREE.Color(r / 255, g / 255, b / 255);
             const hsl = {};
             col.getHSL(hsl);
             col.setHSL(hsl.h, Math.min(0.85, Math.max(0.45, hsl.s + 0.15)), Math.min(0.52, Math.max(0.28, hsl.l * 0.78)));
             detectedWaterHex = '#' + col.getHexString();
         }
+        const t1 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+        this._setIslandDiagnostics({
+            status: 'ok',
+            mode: field.mode,
+            reason: field.reason,
+            waterFraction: field.waterFraction,
+            borderShare: field.borderShare,
+            seedColor: field.seedColor,
+            waterThreshold: field.waterThreshold,
+            cropMode: field.cropMode,
+            removedComponents: field.removedComponents,
+            analysisMs: Math.round((t1 - t0) * 10) / 10,
+            fromCache,
+        });
+        return { field, pixels: src.pixels, aspect: src.aspect, detectedWaterHex };
+    }
 
-        return {
-            gridW,
-            gridH,
-            aspect: img.naturalWidth / img.naturalHeight,
-            pixels,
-            landMask,
-            distInland,
-            detectedWaterHex,
-            img,
-        };
+    _setIslandDiagnostics(diag) {
+        this.lastIslandDiagnostics = diag;
+        if (typeof this.onIslandDiagnostics === 'function') {
+            try { this.onIslandDiagnostics(diag); } catch (_) { /* UI 回呼錯誤不影響建島 */ }
+        }
+    }
+
+    /**
+     * ultra-low (MeshBasicMaterial) 主地形：轉成非索引平面法線後，把 Lambert 太陽光 + 半球光烘焙進頂點色。
+     * 地形仍是同一個 mesh / 同一個 draw call，每幀零光照運算。
+     * @returns {THREE.BufferGeometry} 烘焙後的幾何 (已移除 normal 緩衝)
+     */
+    _bakeTerrainLighting(geo, { useBaseColors = true } = {}) {
+        const light = this._getBakedLightingConfig();
+        if (!light) return geo;
+        const flat = geo.index ? geo.toNonIndexed() : geo;
+        if (flat !== geo) geo.dispose();
+        flat.computeVertexNormals();
+        const base = useBaseColors && flat.attributes.color ? flat.attributes.color.array : null;
+        const baked = bakeLambertVertexColors(flat.attributes.normal.array, base, light);
+        flat.setAttribute('color', new THREE.BufferAttribute(baked, 3));
+        flat.deleteAttribute('normal');
+        flat.computeBoundingSphere();
+        return flat;
     }
 
     async _buildAutoImageIsland(surfaceStyle, mapBgUrl, coords, blueprint = null, scene3d = {}) {
@@ -1980,7 +1974,9 @@ export class Board3D {
             return;
         }
 
-        const { gridW, gridH, aspect, pixels, landMask, distInland, detectedWaterHex } = analysis;
+        const { field, pixels, aspect, detectedWaterHex } = analysis;
+        const gridW = field.gridW;
+        const gridH = field.gridH;
         if (blueprint?.water === undefined && scene3d.water === undefined && detectedWaterHex && this.oceanMesh?.visible) {
             this.lastAtmosphere.water = detectedWaterHex;
             this.oceanMesh.material.color.set(detectedWaterHex);
@@ -1998,10 +1994,12 @@ export class Board3D {
 
         const elevScale = blueprint?.elevationScale ?? 1.0;
         const segs = Math.max(16, Math.round(48 * this.preset.terrainScale));
-        const geo = new THREE.PlaneGeometry(width, depth, segs, segs);
+        let geo = new THREE.PlaneGeometry(width, depth, segs, segs);
         geo.rotateX(-Math.PI / 2);
         const pos = geo.attributes.position;
         const colors = new Float32Array(pos.count * 3);
+        // 距離沿用舊版 64 格取樣的單位，讓擺飾/格子高度門檻語意不變
+        const distScale = 64 / gridW;
 
         const sampleGrid = (u, v) => {
             const gx = Math.max(0, Math.min(gridW - 1, Math.round(u * (gridW - 1))));
@@ -2009,8 +2007,8 @@ export class Board3D {
             const idx = gy * gridW + gx;
             const pIdx = idx * 4;
             return {
-                isLand: landMask[idx] === 1,
-                dist: distInland[idx],
+                isLand: field.weight[idx] >= 0.5,
+                dist: field.distCells[idx] * distScale,
                 r: pixels[pIdx] / 255,
                 g: pixels[pIdx + 1] / 255,
                 b: pixels[pIdx + 2] / 255,
@@ -2018,6 +2016,9 @@ export class Board3D {
         };
 
         const tmpCol = new THREE.Color();
+        const foamCol = new THREE.Color(0xf7f4e6);
+        const sandCol = new THREE.Color(0xf2dfa8);
+        const shallowCol = new THREE.Color(0x3ec6bc);
         const hsl = {};
 
         for (let i = 0; i < pos.count; i++) {
@@ -2026,35 +2027,27 @@ export class Board3D {
             const u = x / width + 0.5;
             const v = z / depth + 0.5;
             const cell = sampleGrid(u, v);
-
-            let y;
-            if (!cell.isLand) {
-                y = -0.46;
-            } else {
-                const luma = 0.299 * cell.r + 0.587 * cell.g + 0.114 * cell.b;
-                const coast = 0.14 + Math.min(1.0, cell.dist / 5.0) * 0.40;
-                const peak = Math.pow(Math.min(1.0, cell.dist / 13.5), 1.35) * 1.65 * elevScale;
-                const detail = (1.0 - luma) * 0.24 * elevScale + Math.sin(x * 1.4 + z * 1.1) * 0.05;
-                y = Math.max(0.06, coast + peak + detail);
-            }
+            const wLand = sampleField(field.weight, gridW, gridH, u, v);
+            // 高度場已含 smoothstep 海岸坡 + maxDist 正規化 + Sobel/色相微調；這裡雙線性取樣消除階梯鋸齒
+            let y = sampleField(field.height, gridW, gridH, u, v);
+            y += Math.sin(x * 1.4 + z * 1.1) * 0.04 * smoothstep(0.4, 0.9, wLand);
 
             for (const t of mapped) {
                 const d = Math.hypot(x - t.x, z - t.z);
                 if (d < 0.95) {
                     const w = Math.pow(1.0 - d / 0.95, 2);
-                    const gu = t.x / width + 0.5;
-                    const gv = t.z / depth + 0.5;
-                    const tCell = sampleGrid(gu, gv);
+                    const tCell = sampleGrid(t.x / width + 0.5, t.z / depth + 0.5);
                     const targetH = Math.max(0.38, 0.28 + Math.min(1.0, tCell.dist / 8.0) * 0.48 * elevScale);
                     y = y * (1.0 - 0.88 * w) + targetH * (0.88 * w);
                 }
             }
             pos.setY(i, y);
 
-            if (y < 0.02) {
-                tmpCol.setHex(0x3ec6bc);
-            } else if (y < 0.19 && cell.dist < 1.6) {
-                tmpCol.setHex(0xf2dfa8);
+            if (y < -0.08) {
+                tmpCol.copy(shallowCol);
+            } else if (y < 0.2 && cell.dist < 2.2) {
+                // 淺灘浪花 → 沙灘柔和過渡 (依高度連續插值，無硬邊)
+                tmpCol.copy(foamCol).lerp(sandCol, smoothstep(-0.08, 0.2, y));
             } else if (y > 2.05) {
                 tmpCol.setHex(0xeef5f2);
             } else {
@@ -2067,20 +2060,40 @@ export class Board3D {
             colors[i * 3 + 2] = tmpCol.b;
         }
 
-        geo.computeVertexNormals();
+        // 供格子/地標取樣高度 (在可能轉成非索引幾何前先保存)
+        const gridY = new Float32Array(pos.count);
+        for (let i = 0; i < pos.count; i++) gridY[i] = pos.getY(i);
 
+        const baked = this.preset.materialMode === 'basic';
         let mat;
         if (surfaceStyle === 'auto_relief') {
             const mapTex = await this._loadTexture(mapBgUrl);
-            mat = mapTex
-                ? this._createSurfaceMaterial({ map: mapTex, roughness: 0.78, flatShading: true })
-                : this._createSurfaceMaterial({ vertexColors: true, roughness: 0.80, flatShading: true });
+            if (mapTex) {
+                if (baked) {
+                    // MeshBasicMaterial: map × vertexColor，貼圖保留原圖細節、頂點色帶出山坡明暗
+                    geo = this._bakeTerrainLighting(geo, { useBaseColors: false });
+                    mat = this._createSurfaceMaterial({ map: mapTex, vertexColors: true });
+                } else {
+                    geo.computeVertexNormals();
+                    mat = this._createSurfaceMaterial({ map: mapTex, roughness: 0.78, flatShading: true });
+                }
+            } else {
+                geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+                if (baked) geo = this._bakeTerrainLighting(geo);
+                else geo.computeVertexNormals();
+                mat = this._createSurfaceMaterial({ vertexColors: true, roughness: 0.80, flatShading: true });
+            }
         } else {
             geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+            if (baked) geo = this._bakeTerrainLighting(geo);
+            else geo.computeVertexNormals();
             mat = this._createSurfaceMaterial({ vertexColors: true, roughness: 0.80, flatShading: true });
         }
 
         const islandMesh = new THREE.Mesh(geo, mat);
+        islandMesh.name = 'AutoIslandTerrain';
+        islandMesh.userData.isBakedBasic = baked;
+        islandMesh.userData.islandMode = field.mode;
         islandMesh.receiveShadow = this.preset.shadows;
         islandMesh.castShadow = this.preset.shadows;
         this.islandGroup.add(islandMesh);
@@ -2093,10 +2106,10 @@ export class Board3D {
             const iz = Math.min(segs - 1, Math.floor(fv));
             const tx = fu - ix;
             const tz = fv - iz;
-            const y00 = pos.getY(iz * stride + ix);
-            const y10 = pos.getY(iz * stride + ix + 1);
-            const y01 = pos.getY((iz + 1) * stride + ix);
-            const y11 = pos.getY((iz + 1) * stride + ix + 1);
+            const y00 = gridY[iz * stride + ix];
+            const y10 = gridY[iz * stride + ix + 1];
+            const y01 = gridY[(iz + 1) * stride + ix];
+            const y11 = gridY[(iz + 1) * stride + ix + 1];
             return (y00 * (1 - tx) + y10 * tx) * (1 - tz) + (y01 * (1 - tx) + y11 * tx) * tz;
         };
 
@@ -2445,12 +2458,16 @@ export class Board3D {
             colors[i * 3 + 2] = col.b;
         }
         geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
-        geo.computeVertexNormals();
+        const bakedBiome = this.preset.materialMode === 'basic';
+        const biomeGeo = bakedBiome ? this._bakeTerrainLighting(geo) : geo;
+        if (!bakedBiome) geo.computeVertexNormals();
 
         const islandMesh = new THREE.Mesh(
-            geo,
+            biomeGeo,
             this._createSurfaceMaterial({ vertexColors: true, roughness: 0.82, flatShading: true })
         );
+        islandMesh.name = 'BiomeIslandTerrain';
+        islandMesh.userData.isBakedBasic = bakedBiome;
         islandMesh.receiveShadow = this.preset.shadows;
         islandMesh.castShadow = this.preset.shadows;
         this.islandGroup.add(islandMesh);
@@ -3463,6 +3480,8 @@ export class Board3D {
         }
         for (const tex of this.textureCache.values()) tex.dispose();
         this.textureCache.clear();
+        this._mapPixelCache.clear();
+        this._islandFieldCache.clear();
         if (this.dotTexture) {
             this.dotTexture.dispose();
             this.dotTexture = null;

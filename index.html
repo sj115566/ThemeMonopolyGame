@@ -306,7 +306,7 @@
         <div id="game-stage-container">
             <div id="board-3d-container" class="absolute inset-0 z-10"></div>
             <div id="game-stage">
-                <img id="map-bg" alt="Game Map" draggable="false">
+                <img id="map-bg" alt="Game Map" draggable="false" crossorigin="anonymous">
                 <div id="board-squares-layer" class="absolute inset-0"></div>
                 <div id="players-layer" class="absolute inset-0"></div>
             </div>
@@ -517,7 +517,7 @@
     <!-- PART 4: 核心腳本 -->
     <script type="module">
         import { FIREBASE_CONFIG, DEFAULT_SFX } from "./global_config.js";
-        import { Board3D, QUALITY_PRESETS } from "./src/board3d.js";
+        import { Board3D, QUALITY_PRESETS, normalizeScene3dConfig } from "./src/board3d.js";
         import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
         import { getDatabase, ref, update, onValue, onDisconnect, serverTimestamp, remove, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
@@ -720,7 +720,8 @@
                     window.CURRENT_THEME_CONFIG = {
                         GAS_URL: config.gasUrl,
                         MODEL_3D: config.scene3d?.model || null,
-                        SCENE_3D: config.scene3d || { mode: 'diorama25d', biome: 'diorama25d' },
+                        // 舊雲端主題未設 scene3d → 依底圖浮雕島 auto_relief；明確指定 diorama25d 者維持原樣
+                        SCENE_3D: normalizeScene3dConfig(config.scene3d, { hasGlb: Boolean(config.scene3d?.model) }),
                         BOARD_COORDINATES: config.coordinates.map(c => ({ top: c.top || c.t, left: c.left || c.l })),
                         ASSETS: {
                             AVATARS: config.assets.avatars || {},
@@ -839,6 +840,16 @@
             dom.loading.querySelector('img').src = CURRENT_THEME_CONFIG.ASSETS.IMAGES.loadingGif;
 
             dom.mapBg.onload = () => initMapStage();
+            // crossorigin="anonymous" 讓 2D 底圖與 3D 像素分析共用同一份 CORS 快取 (避免非 CORS 快取衝突)；
+            // 若外部圖床真的沒開 CORS，退回一般載入，2D 地圖仍正常顯示 (3D 會自動改用備援島)
+            dom.mapBg.onerror = () => {
+                if (dom.mapBg.getAttribute('crossorigin') !== null) {
+                    dom.mapBg.onerror = null;
+                    dom.mapBg.removeAttribute('crossorigin');
+                    dom.mapBg.src = CURRENT_THEME_CONFIG.ASSETS.IMAGES.mapBg;
+                }
+            };
+            dom.mapBg.setAttribute('crossorigin', 'anonymous');
             dom.mapBg.src = CURRENT_THEME_CONFIG.ASSETS.IMAGES.mapBg;
             dom.guideImg.src = CURRENT_THEME_CONFIG.ASSETS.IMAGES.guideNPC;
 
@@ -851,10 +862,7 @@
             const glbUrl = rawModel
                 ? (rawModel.startsWith('http') || rawModel.startsWith('data:') ? rawModel : `./modules/${CURRENT_THEME_ID}/${rawModel}`)
                 : null;
-            const scene3d = CURRENT_THEME_CONFIG.SCENE_3D || {
-                mode: glbUrl ? 'glb' : 'diorama25d',
-                biome: 'diorama25d',
-            };
+            const scene3d = CURRENT_THEME_CONFIG.SCENE_3D || normalizeScene3dConfig(null, { hasGlb: Boolean(glbUrl) });
             const allow2D = scene3d.allow2D !== false;
             const allow3D = scene3d.allow3D !== false;
             const defaultView = scene3d.defaultView || '3d';
