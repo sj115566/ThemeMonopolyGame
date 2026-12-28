@@ -6,6 +6,20 @@
 window.CURRENT_THEME_CONFIG = {
     // 1. 該主題對應的 GAS 題庫網址
     GAS_URL: "https://script.google.com/macros/s/AKfycbzF0dw-vzopP87Ztano5CuWm0c2qnHw8HoVItdwKHqa_QLhATgQGvQMbExJLJcMOQgL/exec",
+    MODEL_3D: "models/formosa_island.glb",
+    SCENE_3D: {
+        mode: "glb",
+        biome: "tropical",
+        allow2D: true,
+        allow3D: true,
+        defaultView: "3d",
+        sky: ["#3a94e6", "#9bdaf8", "#e6f7ff"],
+        water: "#229ec2",
+        fog: "#d6f0ff",
+        sunColor: "#fff5de",
+        sunIntensity: 1.85,
+        particles: "none"
+    },
 
     // 2. 地圖座標 (原本的 board_coords.js)
     BOARD_COORDINATES: [

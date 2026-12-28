@@ -8,7 +8,7 @@
     <title>互動複習大富翁</title>
 
     <!-- PWA 設定 -->
-    <link rel="manifest" href="/manifest.json">
+    <!-- PWA manifest 由 vite-plugin-pwa 於 build 時自動注入 (./manifest.webmanifest)，勿在此手寫 -->
     <meta name="apple-mobile-web-app-capable" content="yes">
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
     <meta name="theme-color" content="#c3d3c2">
@@ -262,8 +262,8 @@
             }
         }
     </style>
-  <script type="module" crossorigin src="./assets/main-BPwUG-Z7.js"></script>
-  <link rel="modulepreload" crossorigin href="./assets/global_config-vaLYm7Na.js">
+  <script type="module" crossorigin src="./assets/main-C1FoRvh3.js"></script>
+  <link rel="modulepreload" crossorigin href="./assets/board3d-yFAWpM02.js">
 <link rel="manifest" href="./manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="./registerSW.js"></script></head>
 
 <body>
@@ -295,6 +295,7 @@
             <h2 class="text-2xl font-bold text-gray-700" data-lang="loadingTitle">載入中...</h2>
         </div>
         <div id="game-stage-container">
+            <div id="board-3d-container" class="absolute inset-0 z-10"></div>
             <div id="game-stage">
                 <img id="map-bg" alt="Game Map" draggable="false">
                 <div id="board-squares-layer" class="absolute inset-0"></div>
@@ -357,6 +358,8 @@
             </div>
             <div id="zoom-controls"
                 class="ui-element absolute right-4 top-1/2 -translate-y-1/2 flex flex-col gap-2 z-40">
+                <button id="view-mode-btn" title="切換 3D / 2D 視角"
+                    class="w-12 h-12 bg-gradient-to-br from-sky-500 to-emerald-500 text-white text-xs font-extrabold rounded-full shadow-lg hover:scale-105 active:scale-95 border-2 border-white">3D</button>
                 <button id="zoom-in"
                     class="w-12 h-12 bg-white/80 backdrop-blur text-2xl font-bold rounded-full shadow-lg hover:bg-white active:scale-95">+</button>
                 <button id="zoom-out"

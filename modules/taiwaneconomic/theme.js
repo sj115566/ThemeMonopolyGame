@@ -1,5 +1,19 @@
 window.CURRENT_THEME_CONFIG = {
     GAS_URL: "https://script.google.com/macros/s/AKfycbzOm3r_7FWWIAMZPIfFX0DXNUM7k0FyvH9iZ44DGVuKRMEBZvjX7QsqRU7tSNY8cCeFvQ/exec",
+    MODEL_3D: "models/taiwaneconomic_island.glb",
+    SCENE_3D: {
+        mode: "glb",
+        biome: "tropical",
+        allow2D: true,
+        allow3D: true,
+        defaultView: "3d",
+        sky: ["#2c82c9", "#8ecae6", "#fff1d0"],
+        water: "#219ebc",
+        fog: "#d8f3fc",
+        sunColor: "#fff0c4",
+        sunIntensity: 1.9,
+        particles: "sparkles"
+    },
     BOARD_COORDINATES: [
         { top: "78.2%", left: "43.1%" },
         { top: "68.7%", left: "37.3%" },
