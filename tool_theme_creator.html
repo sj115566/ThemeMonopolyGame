@@ -712,6 +712,12 @@
                     <input type="text" id="ai-proxy-url" placeholder="https://your-worker.workers.dev"
                         class="w-full p-3 rounded-xl border border-purple-100 bg-purple-50 focus:bg-white outline-none">
                     <p class="text-[10px] text-purple-400">若填寫此項，系統將優先透過您的 Worker 代理請求，避免暴露 API Key。</p>
+                    <label class="text-sm font-bold text-purple-900 flex items-center gap-2 pt-2">
+                        🔑 Worker 存取金鑰 (x-api-key)
+                    </label>
+                    <input type="password" id="ai-proxy-key" placeholder="與 Worker 的 WORKER_API_KEY 相同"
+                        class="w-full p-3 rounded-xl border border-purple-100 bg-purple-50 focus:bg-white outline-none">
+                    <p class="text-[10px] text-purple-400">Worker 會驗證此金鑰並限制允許的網域 (ALLOWED_ORIGINS)。金鑰儲存在本機瀏覽器 (LocalStorage)，請勿在公用電腦儲存。</p>
                 </div>
                 <div class="pt-4 flex gap-3">
                     <button onclick="document.getElementById('ai-settings-modal').classList.add('hidden')"
@@ -807,79 +813,151 @@
 
                         <div class="relative group mt-3 mb-4">
                             <pre
-                                class="bg-gray-800 text-purple-200 p-4 rounded-xl text-[10px] overflow-x-auto font-mono custom-scrollbar shadow-inner border border-gray-700">export default {
+                                class="bg-gray-800 text-purple-200 p-4 rounded-xl text-[10px] overflow-x-auto font-mono custom-scrollbar shadow-inner border border-gray-700">/**
+ * ThemeMonopoly AI Proxy (Cloudflare Worker)
+ *
+ * 需設定的環境變數 / Secrets（切勿寫死在程式碼或 wrangler.toml）：
+ *   GEMINI_API_KEY      (secret)  Google Gemini 金鑰
+ *   ELEVENLABS_API_KEY  (secret)  ElevenLabs 金鑰（選填，未設定則音效/音樂功能回 503）
+ *   WORKER_API_KEY      (secret)  呼叫本 Worker 所需的存取金鑰；前端以 `x-api-key` header 傳送。
+ *                                 未設定時一律回 503（fail-closed），避免成為公開代理。
+ *   ALLOWED_ORIGINS     (var)     允許的前端來源，逗號分隔，例如：
+ *                                 "https://your-domain.example,http://localhost:5173,http://127.0.0.1:5173"
+ *                                 未設定時不回傳任何 Access-Control-Allow-Origin（瀏覽器跨域呼叫會被擋下）。
+ */
+
+const ALLOWED_METHODS = 'POST, OPTIONS';
+const ALLOWED_HEADERS = 'Content-Type, x-api-key';
+const MAX_BODY_BYTES = 8 * 1024 * 1024; // 圖片辨識會帶 base64，保留 8MB 上限
+
+export function parseAllowedOrigins(raw) {
+    return String(raw || '')
+        .split(',')
+        .map(s =&gt; s.trim().replace(/\/+$/, ''))
+        .filter(Boolean);
+}
+
+export function resolveCorsOrigin(requestOrigin, allowedList) {
+    if (!requestOrigin) return null;
+    const origin = requestOrigin.replace(/\/+$/, '');
+    return allowedList.includes(origin) ? origin : null;
+}
+
+export function buildCorsHeaders(allowedOrigin) {
+    const headers = {
+        'Vary': 'Origin',
+        'Access-Control-Allow-Methods': ALLOWED_METHODS,
+        'Access-Control-Allow-Headers': ALLOWED_HEADERS,
+        'Access-Control-Max-Age': '600',
+    };
+    if (allowedOrigin) headers['Access-Control-Allow-Origin'] = allowedOrigin;
+    return headers;
+}
+
+/** 常數時間字串比對（先以 SHA-256 正規化長度，避免長度與逐字元時間差洩漏） */
+export async function timingSafeEqual(a, b) {
+    const enc = new TextEncoder();
+    const [ha, hb] = await Promise.all([
+        crypto.subtle.digest('SHA-256', enc.encode(String(a))),
+        crypto.subtle.digest('SHA-256', enc.encode(String(b))),
+    ]);
+    const va = new Uint8Array(ha), vb = new Uint8Array(hb);
+    let diff = 0;
+    for (let i = 0; i &lt; va.length; i++) diff |= va[i] ^ vb[i];
+    return diff === 0;
+}
+
+function json(obj, status, cors) {
+    return new Response(JSON.stringify(obj), {
+        status,
+        headers: { ...cors, 'Content-Type': 'application/json' },
+    });
+}
+
+async function proxyElevenLabs(endpoint, apiKey, payload, cors) {
+    const response = await fetch(endpoint, {
+        method: 'POST',
+        headers: { 'xi-api-key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+    });
+    if (!response.ok) {
+        const errText = await response.text();
+        return new Response(errText, { status: response.status, headers: { ...cors, 'Content-Type': 'application/json' } });
+    }
+    const audioBuffer = await response.arrayBuffer();
+    return new Response(audioBuffer, { status: response.status, headers: { ...cors, 'Content-Type': 'audio/mpeg' } });
+}
+
+export default {
     async fetch(request, env, ctx) {
-        const corsHeaders = {
-            'Access-Control-Allow-Origin': '*',
-            'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-            'Access-Control-Allow-Headers': 'Content-Type, x-api-key',
-        };
+        const allowedList = parseAllowedOrigins(env.ALLOWED_ORIGINS);
+        const requestOrigin = request.headers.get('Origin');
+        const corsOrigin = resolveCorsOrigin(requestOrigin, allowedList);
+        const cors = buildCorsHeaders(corsOrigin);
 
-        // Handle CORS preflight
+        // 瀏覽器帶了 Origin 但不在白名單 → 直接拒絕（含 preflight）
+        if (requestOrigin &amp;&amp; !corsOrigin) {
+            return json({ error: 'Origin not allowed' }, 403, cors);
+        }
+
+        // CORS preflight（不需金鑰；瀏覽器 preflight 不會帶自訂 header）
         if (request.method === 'OPTIONS') {
-            return new Response(null, { headers: corsHeaders });
+            return new Response(null, { status: 204, headers: cors });
         }
 
-        // Only allow POST requests for the actual proxy logic
         if (request.method !== 'POST') {
-            return new Response('Method Not Allowed', { status: 405, headers: corsHeaders });
+            return json({ error: 'Method Not Allowed' }, 405, { ...cors, 'Allow': ALLOWED_METHODS });
         }
+
+        // --- 鑑權（fail-closed） ---
+        if (!env.WORKER_API_KEY) {
+            return json({ error: 'Proxy not configured (WORKER_API_KEY missing)' }, 503, cors);
+        }
+        const providedKey = request.headers.get('x-api-key') || '';
+        if (!providedKey || !(await timingSafeEqual(providedKey, env.WORKER_API_KEY))) {
+            return json({ error: 'Unauthorized' }, 401, cors);
+        }
+
+        const contentLength = Number(request.headers.get('Content-Length') || 0);
+        if (contentLength &gt; MAX_BODY_BYTES) {
+            return json({ error: 'Payload too large' }, 413, cors);
+        }
+
+        let body;
+        try {
+            body = await request.json();
+        } catch {
+            return json({ error: 'Invalid JSON body' }, 400, cors);
+        }
+        const { type, payload } = body || {};
 
         try {
-            const body = await request.json();
-            const { type, payload } = body;
-
             if (type === 'gemini') {
-                // 使用環境變數中的 GEMINI_API_KEY
-                const geminiUrl = `https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash:generateContent?key=${env.GEMINI_API_KEY}`;
+                if (!env.GEMINI_API_KEY) return json({ error: 'GEMINI_API_KEY not configured' }, 503, cors);
+                const geminiUrl = 'https://generativelanguage.googleapis.com/v1/models/gemini-2.0-flash:generateContent';
                 const response = await fetch(geminiUrl, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    // 以 header 傳遞金鑰，避免金鑰出現在 URL / 日誌中
+                    headers: { 'Content-Type': 'application/json', 'x-goog-api-key': env.GEMINI_API_KEY },
                     body: JSON.stringify(payload),
                 });
                 const data = await response.json();
-                return new Response(JSON.stringify(data), {
-                    headers: { ...corsHeaders, 'Content-Type': 'application/json' },
-                    status: response.status
-                });
+                return json(data, response.status, cors);
             }
 
             if (type === 'elevenlabs-sfx' || type === 'elevenlabs-music') {
-                const endpoint = type === 'elevenlabs-sfx' 
-                    ? 'https://api.elevenlabs.io/v1/sound-generation' 
+                if (!env.ELEVENLABS_API_KEY) return json({ error: 'ELEVENLABS_API_KEY not configured' }, 503, cors);
+                const endpoint = type === 'elevenlabs-sfx'
+                    ? 'https://api.elevenlabs.io/v1/sound-generation'
                     : 'https://api.elevenlabs.io/v1/music';
-                
-                const response = await fetch(endpoint, {
-                    method: 'POST',
-                    headers: {
-                        'xi-api-key': env.ELEVENLABS_API_KEY, // 使用環境變數
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify(payload),
-                });
-
-                if (!response.ok) {
-                    const errText = await response.text();
-                    return new Response(errText, { status: response.status, headers: { ...corsHeaders, 'Content-Type': 'application/json' } });
-                }
-
-                const audioBuffer = await response.arrayBuffer();
-                return new Response(audioBuffer, {
-                    headers: { ...corsHeaders, 'Content-Type': 'audio/mpeg' },
-                    status: response.status
-                });
+                return await proxyElevenLabs(endpoint, env.ELEVENLABS_API_KEY, payload, cors);
             }
 
-            return new Response(JSON.stringify({ error: 'Invalid proxy type' }), {
-                status: 400,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-            });
-
+            return json({ error: 'Invalid proxy type' }, 400, cors);
         } catch (err) {
-            return new Response(JSON.stringify({ error: err.message }), {
-                status: 500,
-                headers: { ...corsHeaders, 'Content-Type': 'application/json' }
-            });
+            // 不回傳內部錯誤細節
+            console.error('Proxy error:', err);
+            return json({ error: 'Upstream request failed' }, 502, cors);
         }
     },
 };</pre>
@@ -907,6 +985,12 @@
                                                 class="text-purple-600 font-bold">ELEVENLABS_API_KEY</span> <span
                                                 class="text-gray-400">→</span> <span class="text-gray-600">(您的
                                                 ElevenLabs Key，選填)</span></div>
+                                        <div class="flex gap-2"><span
+                                                class="text-purple-600 font-bold">WORKER_API_KEY</span> <span
+                                                class="text-gray-400">→</span> <span class="text-gray-600">(自訂一組長隨機字串，必填；同一組填入本工具「Worker 存取金鑰」欄位)</span></div>
+                                        <div class="flex gap-2"><span
+                                                class="text-purple-600 font-bold">ALLOWED_ORIGINS</span> <span
+                                                class="text-gray-400">→</span> <span class="text-gray-600">(允許的網站來源，逗號分隔，例如 https://your-domain.example,http://localhost:5173)</span></div>
                                     </div>
                                     <p class="mt-3 text-xs text-gray-500">※ 設定完變數後，記得再點一次 Deploy 才會生效喔！</p>
                                 </div>
@@ -951,9 +1035,10 @@
     <script type="module">
         import { FIREBASE_CONFIG } from './global_config.js';
         import { Board3D, LANDMARK_TYPES } from './src/board3d.js';
+        import { escapeHtml, jsString } from './src/security.js';
 
-        // --- Firebase 初始化 ---
-        firebase.initializeApp(FIREBASE_CONFIG);
+        // --- Firebase 初始化 (單例：避免重複 initializeApp 造成 app/duplicate-app 錯誤) ---
+        if (!firebase.apps.length) firebase.initializeApp(FIREBASE_CONFIG);
         const db = firebase.database();
         const storage = firebase.storage();
         const auth = firebase.auth();
@@ -1005,16 +1090,16 @@
             div.className = 'flex gap-3 avatar-row p-3 bg-white/60 border border-indigo-50 rounded-2xl items-center shadow-sm hover:shadow-md transition-all relative group';
             div.innerHTML = `
                 <div class="flex-shrink-0 relative">
-                    <img class="w-12 h-12 rounded-xl border-2 border-white bg-gray-100 object-cover avatar-prev shadow-sm" src="${f.startsWith('http') ? f : 'img/' + f}">
+                    <img class="w-12 h-12 rounded-xl border-2 border-white bg-gray-100 object-cover avatar-prev shadow-sm" src="${escapeHtml(f.startsWith('http') ? f : 'img/' + f)}">
                 </div>
                 <div class="flex-grow space-y-2">
                     <div class="flex items-center gap-2">
                         <span class="text-[9px] font-bold text-indigo-400 w-12 uppercase flex-shrink-0">ID 識別碼</span>
-                        <input type="text" placeholder="例如: bear" class="flex-grow p-1.5 bg-white/80 border border-indigo-50 rounded-lg text-[10px] avatar-key focus:ring-1 ring-indigo-300 outline-none" value="${k}">
+                        <input type="text" placeholder="例如: bear" class="flex-grow p-1.5 bg-white/80 border border-indigo-50 rounded-lg text-[10px] avatar-key focus:ring-1 ring-indigo-300 outline-none" value="${escapeHtml(k)}">
                     </div>
                     <div class="flex items-center gap-2">
                         <span class="text-[9px] font-bold text-indigo-400 w-12 uppercase flex-shrink-0">圖片路徑</span>
-                        <input type="text" placeholder="網址或檔名" class="flex-grow p-1.5 bg-white/80 border border-indigo-50 rounded-lg text-[10px] avatar-file focus:ring-1 ring-indigo-300 outline-none" value="${f}">
+                        <input type="text" placeholder="網址或檔名" class="flex-grow p-1.5 bg-white/80 border border-indigo-50 rounded-lg text-[10px] avatar-file focus:ring-1 ring-indigo-300 outline-none" value="${escapeHtml(f)}">
                     </div>
                 </div>
                 <button onclick="this.parentElement.remove(); generateAll();" 
@@ -1040,10 +1125,19 @@
             localStorage.setItem('GEMINI_API_KEY', geminiKey);
             localStorage.setItem('ELEVENLABS_API_KEY', elevenKey);
             localStorage.setItem('AI_PROXY_URL', proxyUrl);
+            localStorage.setItem('AI_PROXY_KEY', document.getElementById('ai-proxy-key').value.trim());
             document.getElementById('ai-settings-modal').classList.add('hidden');
             alert("✅ AI 設定已儲存成功！");
         }
         window.saveAISettings = saveAISettings; // 確保可在 HTML onclick 中呼叫
+
+        // 呼叫 Cloudflare Worker 代理時使用的 headers（帶上 x-api-key 供 Worker 鑑權）
+        function proxyHeaders() {
+            const headers = { 'Content-Type': 'application/json' };
+            const key = localStorage.getItem('AI_PROXY_KEY');
+            if (key) headers['x-api-key'] = key;
+            return headers;
+        }
 
         // --- 核心 logic ---
         const DEFAULT_RESOURCES = {
@@ -1084,12 +1178,12 @@
             const el = document.getElementById(id);
             if (el) { el.value = val; generateAll(); }
         }
-        function getList(id) { return getVal(id).split('\n').filter(x => x.trim()).map(x => `"${x.trim().replace(/"/g, '\\"')}"`).join(',\n            '); }
+        function getList(id) { return getVal(id).split('\n').filter(x => x.trim()).map(x => jsString(x.trim())).join(',\n            '); }
         function getSFX(id) {
             let v = getValWithDefault(id);
             if (!v) return null;
             const fix = (s) => normalizeSoundPath(s);
-            return v.includes(',') ? `[${v.split(',').map(s => `"${fix(s.trim())}"`).join(', ')}]` : `["${fix(v)}"]`;
+            return v.includes(',') ? `[${v.split(',').map(s => jsString(fix(s.trim()))).join(', ')}]` : `[${jsString(fix(v))}]`;
         }
 
         function generateAll() {
@@ -1112,12 +1206,12 @@
                 const f = r.querySelector('.avatar-file').value.trim();
                 if (k && f) {
                     const path = f.startsWith('http') ? f : `img/${f}`;
-                    avStr.push(`        "${k}": "${path}"`);
+                    avStr.push(`        ${jsString(k)}: ${jsString(path)}`);
                 }
             });
 
             // 產生座標字串
-            let coStr = coordinates.map(c => `        { top: "${c.t}", left: "${c.l}" }`).join(',\n');
+            let coStr = coordinates.map(c => `        { top: ${jsString(c.t)}, left: ${jsString(c.l)} }`).join(',\n');
             if (coordinates.length < 20) {
                 const remain = 20 - coordinates.length;
                 coStr += (coStr ? ',\n' : '') + `        // ... (還需要點擊地圖增加 ${remain} 個點才能開始遊戲)`;
@@ -1140,12 +1234,12 @@
                 : (biome3d === 'auto_lowpoly' || biome3d === 'auto_relief'
                     ? 'auto3d'
                     : (biome3d === 'diorama25d' ? 'diorama25d' : 'biome'));
-            const modelLine = model3dUrl ? `\n    MODEL_3D: "${model3dUrl}",` : '';
+            const modelLine = model3dUrl ? `\n    MODEL_3D: ${jsString(model3dUrl)},` : '';
             const scene3dObj = { mode: mode3d, biome: biome3d, allow2D, allow3D, defaultView };
             if (current3DBlueprint) scene3dObj.blueprint = current3DBlueprint;
 
             const themeJs = `window.CURRENT_THEME_CONFIG = {
-    GAS_URL: "${getVal('gas-url')}",${modelLine}
+    GAS_URL: ${jsString(getVal('gas-url'))},${modelLine}
     SCENE_3D: ${JSON.stringify(scene3dObj)},
     BOARD_COORDINATES: [
 ${coStr}
@@ -1155,15 +1249,15 @@ ${coStr}
 ${avStr.join(',\n')}
         },
         IMAGES: {
-            "guideNPC": "${normalizeImgPath(getValWithDefault('img-guideNPC'))}",
-            "loadingGif": "${normalizeImgPath(getValWithDefault('img-loadingGif'))}",
-            "mapBg": "${normalizeImgPath(getValWithDefault('img-mapBg'))}"
+            "guideNPC": ${jsString(normalizeImgPath(getValWithDefault('img-guideNPC')))},
+            "loadingGif": ${jsString(normalizeImgPath(getValWithDefault('img-loadingGif')))},
+            "mapBg": ${jsString(normalizeImgPath(getValWithDefault('img-mapBg')))}
         },
         SFX: {
 ${sfxArr.join(',\n')}
         },
         TEXT: {
-            NPC_WELCOME: "${getVal('txt-welcome') || '歡迎來到新世界！'}",
+            NPC_WELCOME: ${jsString(getVal('txt-welcome') || '歡迎來到新世界！')},
             NPC_IDLE_CHATS: [
                 ${getList('txt-idle')}
             ],
@@ -1178,10 +1272,10 @@ ${sfxArr.join(',\n')}
 };`;
 
             const listEntry = `    {
-        id: "${tid}",
-        name: "${getVal('theme-name')}",
-        description: "${getVal('theme-desc').replace(/\n/g, '\\n')}",
-        cover: "img/${getVal('img-mapBg')}"
+        id: ${jsString(tid)},
+        name: ${jsString(getVal('theme-name'))},
+        description: ${jsString(getVal('theme-desc'))},
+        cover: ${jsString('img/' + getVal('img-mapBg'))}
     },`;
 
             document.getElementById('output-theme-js').value = themeJs;
@@ -1209,7 +1303,7 @@ ${sfxArr.join(',\n')}
                     // 使用 Worker 代理
                     response = await fetch(proxyUrl, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: proxyHeaders(),
                         body: JSON.stringify({ type: 'gemini', payload: payload })
                     });
                 } else {
@@ -1348,7 +1442,7 @@ ${sfxArr.join(',\n')}
                                 <span class="px-2 py-0.5 bg-orange-100 text-orange-600 rounded-lg font-black text-[10px] italic">POINT #${i + 1}</span>
                                 ${m.isMustHit ? '<span class="px-2 py-0.5 bg-red-100 text-red-600 rounded-lg font-bold text-[9px] animate-pulse">CRITICAL</span>' : ''}
                             </div>
-                            <input type="text" value="${m.city}" 
+                            <input type="text" value="${escapeHtml(m.city)}" 
                                 oninput="updateQuestionData(${i}, 'city', this.value)"
                                 placeholder="地點名稱 (如: 藏寶灣)" 
                                 class="w-full p-0 text-lg font-black bg-transparent border-none outline-none focus:ring-0 text-indigo-900 placeholder:text-indigo-200 transition-colors">
@@ -1368,7 +1462,7 @@ ${sfxArr.join(',\n')}
                             <label class="absolute -top-2 left-3 px-1 bg-white text-[9px] font-black text-indigo-400 uppercase tracking-widest z-10">問題描述</label>
                             <textarea oninput="updateQuestionData(${i}, 'text', this.value)"
                                 class="w-full p-4 pt-5 text-sm rounded-2xl border border-indigo-50 bg-indigo-50/30 focus:bg-white focus:ring-2 ring-orange-100 outline-none transition-all min-h-[80px]" 
-                                placeholder="在此輸入您的問題內容...">${q.text}</textarea>
+                                placeholder="在此輸入您的問題內容...">${escapeHtml(q.text)}</textarea>
                         </div>
 
                         <div class="grid grid-cols-1 gap-2.5">
@@ -1384,7 +1478,7 @@ ${sfxArr.join(',\n')}
                                             ${String.fromCharCode(65 + oi)}
                                         </div>
                                     </label>
-                                    <input type="text" value="${opt}" 
+                                    <input type="text" value="${escapeHtml(opt)}" 
                                         oninput="updateQuestionData(${i}, 'option', this.value, ${oi})"
                                         placeholder="輸入選項內容"
                                         class="flex-grow p-2.5 text-xs rounded-xl border border-transparent bg-indigo-50/20 group-hover/opt:bg-indigo-50 focus:bg-white focus:border-indigo-100 outline-none transition-all">
@@ -1527,10 +1621,10 @@ ${sfxArr.join(',\n')}
                 document.getElementById('ai-prompts-output').innerHTML = `
                     <div class="mb-4 text-purple-900 font-extrabold border-b border-purple-200 pb-2 text-base">✨ AI 美術提案內容</div>
                     <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Map Background</strong><p class="text-xs mt-1 italic">"${result.map}"</p></div>
-                        <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">NPC Guide</strong><p class="text-xs mt-1 italic">"${result.npc}"</p></div>
-                        <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Loading Anim</strong><p class="text-xs mt-1 italic">"${result.loading}"</p></div>
-                        <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Music Tags</strong><p id="display-prompt-bgm" class="text-xs mt-1 italic">"${result.bgm}"</p></div>
+                        <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Map Background</strong><p class="text-xs mt-1 italic">"${escapeHtml(result.map)}"</p></div>
+                        <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">NPC Guide</strong><p class="text-xs mt-1 italic">"${escapeHtml(result.npc)}"</p></div>
+                        <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Loading Anim</strong><p class="text-xs mt-1 italic">"${escapeHtml(result.loading)}"</p></div>
+                        <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Music Tags</strong><p id="display-prompt-bgm" class="text-xs mt-1 italic">"${escapeHtml(result.bgm)}"</p></div>
                     </div>
                 `;
                 document.getElementById('ai-prompts-output').classList.remove('hidden');
@@ -1595,7 +1689,7 @@ ${sfxArr.join(',\n')}
                 if (proxyUrl) {
                     response = await fetch(proxyUrl, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: proxyHeaders(),
                         body: JSON.stringify({ type: 'elevenlabs-sfx', payload: payload })
                     });
                 } else {
@@ -1657,7 +1751,7 @@ ${sfxArr.join(',\n')}
                 if (proxyUrl) {
                     response = await fetch(proxyUrl, {
                         method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
+                        headers: proxyHeaders(),
                         body: JSON.stringify({ type: 'elevenlabs-music', payload: payload })
                     });
                 } else {
@@ -1733,6 +1827,8 @@ ${sfxArr.join(',\n')}
             if (coordinates.length === 0) return alert("地圖座標點至少要有一個！");
 
             // 1. 身份驗證 (ZBP)
+            // [SECURITY RISK] 'ZBP' 為前端硬編碼比對，任何人檢視原始碼即可得知，且 Firebase 規則未限制寫入時可直接繞過此 UI 寫入/刪除資料庫。
+            // 保留現狀待決策（方案見 SECURITY_NOTES.md）；真正的權限控管必須在 Firebase Security Rules + Auth 或後端 (Worker) 完成。
             // 注意！此處沒有做後端驗證，是方便老師管理，請您高抬貴手不要任意發布或刪除老師的主題，這些都是非資訊專業的教師所製作的教材。
             const code = prompt("【管理驗證】請輸入發佈代碼以繼續：");
             if (code !== 'ZBP') {
@@ -1881,21 +1977,27 @@ ${sfxArr.join(',\n')}
                     item.className = "flex items-center justify-between p-4 bg-indigo-50 rounded-2xl hover:bg-indigo-100 transition-colors cursor-pointer group";
                     item.innerHTML = `
                         <div class="flex items-center gap-4">
-                            <img src="${t.cover}" class="w-12 h-12 rounded-lg object-cover bg-gray-200">
+                            <img class="w-12 h-12 rounded-lg object-cover bg-gray-200" data-role="cover">
                             <div>
-                                <div class="font-bold text-indigo-900">${t.name}</div>
-                                <div class="text-[10px] text-gray-500">${t.id}</div>
+                                <div class="font-bold text-indigo-900" data-role="name"></div>
+                                <div class="text-[10px] text-gray-500" data-role="id"></div>
                             </div>
                         </div>
                         <div class="flex gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
-                            <button onclick="loadThemeFromCloud('${t.id}')" class="px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold">載入修改</button>
-                            <button onclick="deleteThemeFromCloud('${t.id}', '${t.name}')" class="px-3 py-1.5 bg-red-50 text-red-600 rounded-lg text-xs font-bold hover:bg-red-100">刪除</button>
+                            <button type="button" data-action="load" class="px-3 py-1.5 bg-indigo-600 text-white rounded-lg text-xs font-bold">載入修改</button>
+                            <button type="button" data-action="delete" class="px-3 py-1.5 bg-red-50 text-red-600 rounded-lg text-xs font-bold hover:bg-red-100">刪除</button>
                         </div>
                     `;
+                    // 雲端資料 (名稱 / ID / 封面) 一律以 DOM API 寫入，不做字串拼接
+                    item.querySelector('[data-role="cover"]').src = String(t.cover ?? '');
+                    item.querySelector('[data-role="name"]').textContent = String(t.name ?? '');
+                    item.querySelector('[data-role="id"]').textContent = String(t.id ?? '');
+                    item.querySelector('[data-action="load"]').addEventListener('click', () => loadThemeFromCloud(t.id));
+                    item.querySelector('[data-action="delete"]').addEventListener('click', () => deleteThemeFromCloud(t.id, t.name));
                     list.appendChild(item);
                 });
             } catch (err) {
-                list.innerHTML = `<div class="text-center py-10 text-red-400">讀取失敗：${err.message}</div>`;
+                list.innerHTML = `<div class="text-center py-10 text-red-400">讀取失敗：${escapeHtml(err.message)}</div>`;
             }
         }
 
@@ -1973,10 +2075,10 @@ ${sfxArr.join(',\n')}
                         document.getElementById('ai-prompts-output').innerHTML = `
                             <div class="mb-4 text-purple-900 font-extrabold border-b border-purple-200 pb-2 text-base">✨ 已載入的 AI 美術提案</div>
                             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
-                                <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Map Background</strong><p class="text-xs mt-1 italic">"${ap.map || ''}"</p></div>
-                                <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">NPC Guide</strong><p class="text-xs mt-1 italic">"${ap.npc || ''}"</p></div>
-                                <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Loading Anim</strong><p class="text-xs mt-1 italic">"${ap.loading || ''}"</p></div>
-                                <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Music Tags</strong><p class="text-xs mt-1 italic">"${ap.bgm || ''}"</p></div>
+                                <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Map Background</strong><p class="text-xs mt-1 italic">"${escapeHtml(ap.map || '')}"</p></div>
+                                <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">NPC Guide</strong><p class="text-xs mt-1 italic">"${escapeHtml(ap.npc || '')}"</p></div>
+                                <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Loading Anim</strong><p class="text-xs mt-1 italic">"${escapeHtml(ap.loading || '')}"</p></div>
+                                <div class="p-3 bg-purple-50/50 rounded-xl"><strong class="text-[10px] text-purple-400 uppercase">Music Tags</strong><p class="text-xs mt-1 italic">"${escapeHtml(ap.bgm || '')}"</p></div>
                             </div>
                         `;
                         document.getElementById('ai-prompts-output').classList.remove('hidden');
@@ -2011,6 +2113,8 @@ ${sfxArr.join(',\n')}
         }
 
         async function deleteThemeFromCloud(tid, tname) {
+            // [SECURITY RISK] 'ZBP' 為前端硬編碼比對，任何人檢視原始碼即可得知，且 Firebase 規則未限制寫入時可直接繞過此 UI 寫入/刪除資料庫。
+            // 保留現狀待決策（方案見 SECURITY_NOTES.md）；真正的權限控管必須在 Firebase Security Rules + Auth 或後端 (Worker) 完成。
             const code = prompt(`【管理授權】即將刪除主題「${tname} (${tid})」\n此動作無法還原，請輸入管理代碼：`);
             if (code !== 'ZBP') return alert("驗證失敗，取消刪除。");
 
@@ -2130,8 +2234,8 @@ ${sfxArr.join(',\n')}
             const typeMap = Object.fromEntries(LANDMARK_TYPES.map(t => [t.id, t.label]));
             listEl.innerHTML = lms.map((lm, idx) => `
                 <span class="inline-flex items-center gap-1.5 bg-indigo-50 border border-indigo-200 text-indigo-800 px-2.5 py-1 rounded-full font-bold">
-                    <span>${typeMap[lm.type] || lm.type}${lm.label ? ` · ${lm.label}` : ''} (${Math.round(lm.left)}%, ${Math.round(lm.top)}%)</span>
-                    <button type="button" onclick="removeLandmark(${idx})" class="text-red-500 hover:text-red-700 font-extrabold ml-1">×</button>
+                    <span>${escapeHtml(typeMap[lm.type] || lm.type)}${lm.label ? ` · ${escapeHtml(lm.label)}` : ''} (${Math.round(Number(lm.left) || 0)}%, ${Math.round(Number(lm.top) || 0)}%)</span>
+                    <button type="button" onclick="removeLandmark(${Number(idx)})" class="text-red-500 hover:text-red-700 font-extrabold ml-1">×</button>
                 </span>
             `).join('');
         }
@@ -2361,7 +2465,7 @@ ${sfxArr.join(',\n')}
             // 填入地標種類選單
             const lmSel = document.getElementById('add-lm-type');
             if (lmSel) {
-                lmSel.innerHTML = LANDMARK_TYPES.map(t => `<option value="${t.id}">${t.label}</option>`).join('');
+                lmSel.innerHTML = LANDMARK_TYPES.map(t => `<option value="${escapeHtml(t.id)}">${escapeHtml(t.label)}</option>`).join('');
             }
 
             // 座標點擊處理
@@ -2390,6 +2494,7 @@ ${sfxArr.join(',\n')}
             document.getElementById('ai-api-key').value = localStorage.getItem('GEMINI_API_KEY') || '';
             document.getElementById('ai-eleven-key').value = localStorage.getItem('ELEVENLABS_API_KEY') || '';
             document.getElementById('ai-proxy-url').value = localStorage.getItem('AI_PROXY_URL') || '';
+            document.getElementById('ai-proxy-key').value = localStorage.getItem('AI_PROXY_KEY') || '';
 
             syncBlueprintUI();
             updateViewOptionsUI();

@@ -54,6 +54,12 @@ export default defineConfig({
                             try {
                                 const data = JSON.parse(body);
                                 const { id, name, description, cover, themeJs, themeListJs, questionsJson } = data;
+                                // 防止路徑穿越 (../) 與正規表示式注入：主題 ID 僅允許英數、底線、連字號
+                                if (typeof id !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(id)) {
+                                    res.statusCode = 400;
+                                    res.end(JSON.stringify({ error: 'Invalid theme id' }));
+                                    return;
+                                }
 
                                 const themeDir = path.join(__dirname, 'public', 'modules', id);
                                 const imgDir = path.join(themeDir, 'img');

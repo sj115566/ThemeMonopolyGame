@@ -511,7 +511,7 @@
     <script type="module">
         import { FIREBASE_CONFIG, DEFAULT_SFX } from "./global_config.js";
         import { Board3D } from "./src/board3d.js";
-        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+        import { initializeApp, getApps, getApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
         import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
         import { getDatabase, ref, update, onValue, onDisconnect, serverTimestamp, remove, get } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-database.js";
 
@@ -522,6 +522,21 @@
         let audioCtx, bgmNode, sfxNode, audioBuffers = {}, bgmSource = null;
         let mapScale = 1, mapX = 0, mapY = 0, stageW = 0, stageH = 0;
         let is3DMode = true, canToggleViewMode = true, board3d = null;
+
+        // Firebase App 單例：避免重複 initializeApp() 造成 "app/duplicate-app" 崩潰
+        function getFirebaseApp() {
+            return getApps().length ? getApp() : initializeApp(FIREBASE_CONFIG);
+        }
+
+        // 安全建立 <img>：以屬性 API 設定 src，避免字串拼接 HTML (玩家暱稱/頭像/雲端主題資料一律走 DOM API，勿用 innerHTML 拼接)
+        function createImg(src, className = '', fallbackSrc = null) {
+            const img = document.createElement('img');
+            if (className) img.className = className;
+            if (fallbackSrc) img.addEventListener('error', function onErr() { img.removeEventListener('error', onErr); img.src = fallbackSrc; });
+            img.src = String(src ?? '');
+            return img;
+        }
+        const NO_IMAGE_SVG = 'data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%22100%22><rect width=%22100%25%22 height=%22100%25%22 fill=%22%23eee%22/><text x=%2250%25%22 y=%2250%25%22 dominant-baseline=%22middle%22 text-anchor=%22middle%22 fill=%22%23aaa%22>No Image</text></svg>';
 
         const $ = (id) => document.getElementById(id);
         const dom = {
@@ -619,7 +634,7 @@
 
             // 讀取雲端主題 (Firebase)
             try {
-                const app = initializeApp(FIREBASE_CONFIG);
+                const app = getFirebaseApp();
                 const db = getDatabase(app);
                 const themesRef = ref(db, 'available_themes');
                 const snapshot = await get(themesRef);
@@ -632,10 +647,11 @@
 
         function renderCombinedThemes(local = [], cloud = []) {
             const container = $('theme-list'); container.innerHTML = '';
-            const allThemes = [...local, ...cloud];
+            // 以「來源」決定是否為雲端主題，避免雲端資料自行宣告 isCloud:false 取得 innerHTML 待遇
+            const allThemes = [...local.map(t => ({ ...t, isCloud: false })), ...cloud.map(t => ({ ...t, isCloud: true }))];
 
             if (allThemes.length === 0) {
-                container.innerHTML = `<div class="col-span-full text-center text-gray-500 font-bold">${UI_TEXT.themeNoData}</div>`;
+                const empty = document.createElement('div'); empty.className = "col-span-full text-center text-gray-500 font-bold"; empty.textContent = UI_TEXT.themeNoData; container.appendChild(empty);
                 return;
             }
 
@@ -643,27 +659,35 @@
                 const card = document.createElement('div');
                 card.className = "bg-white rounded-3xl shadow-lg hover:shadow-2xl transition-all cursor-pointer transform hover:-translate-y-2 flex flex-col overflow-hidden border border-gray-100 w-full sm:w-80 lg:w-96 group relative";
 
-                const cloudTag = t.isCloud ? `<div class="absolute top-4 right-4 bg-blue-500 text-white text-[10px] font-bold px-2 py-1 rounded-full z-10 shadow-sm">☁️ 雲端</div>` : '';
                 const coverUrl = t.isCloud ? t.cover : `modules/${t.id}/${t.cover}`;
-
-                card.innerHTML = `
-                    ${cloudTag}
-                    <div class="relative h-56 overflow-hidden bg-gray-200">
-                        <img src="${coverUrl}" class="w-full h-full object-cover transition-transform duration-500 group-hover:scale-110" onerror="this.src='data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 width=%22100%22 height=%22100%22><rect width=%22100%25%22 height=%22100%25%22 fill=%22%23eee%22/><text x=%2250%25%22 y=%2250%25%22 dominant-baseline=%22middle%22 text-anchor=%22middle%22 fill=%22%23aaa%22>No Image</text></svg>'">
-                    </div>
-                    <div class="p-6">
-                        <h3 class="text-2xl font-bold text-gray-800 mb-2 group-hover:text-blue-600 transition-colors">${t.name}</h3>
-                        <p class="text-gray-600 text-base leading-relaxed whitespace-pre-line">${t.description}</p>
-                    </div>
-                `;
-                card.onclick = () => window.location.search = `?theme=${t.id}${t.isCloud ? '&cloud=true' : ''}`;
+                if (t.isCloud) {
+                    const cloudTag = document.createElement('div');
+                    cloudTag.className = "absolute top-4 right-4 bg-blue-500 text-white text-[10px] font-bold px-2 py-1 rounded-full z-10 shadow-sm";
+                    cloudTag.textContent = '☁️ 雲端';
+                    card.appendChild(cloudTag);
+                }
+                const imgWrap = document.createElement('div');
+                imgWrap.className = "relative h-56 overflow-hidden bg-gray-200";
+                imgWrap.appendChild(createImg(coverUrl, "w-full h-full object-cover transition-transform duration-500 group-hover:scale-110", NO_IMAGE_SVG));
+                const body = document.createElement('div'); body.className = "p-6";
+                const h3 = document.createElement('h3');
+                h3.className = "text-2xl font-bold text-gray-800 mb-2 group-hover:text-blue-600 transition-colors";
+                h3.textContent = t.name ?? '';
+                const desc = document.createElement('p');
+                desc.className = "text-gray-600 text-base leading-relaxed whitespace-pre-line";
+                // 本地主題清單 (repo 內 theme_list.js) 為可信來源，保留 <b><i> 等排版；雲端主題一律純文字
+                if (t.isCloud) desc.textContent = t.description ?? '';
+                else desc.innerHTML = t.description ?? '';
+                body.append(h3, desc);
+                card.append(imgWrap, body);
+                card.onclick = () => window.location.search = `?theme=${encodeURIComponent(t.id)}${t.isCloud ? '&cloud=true' : ''}`;
                 container.appendChild(card);
             });
         }
 
         async function loadTheme(id, isCloud = false) {
             if (isCloud) {
-                const app = initializeApp(FIREBASE_CONFIG);
+                const app = getFirebaseApp();
                 const db = getDatabase(app);
                 const themeRef = ref(db, `themes/${id}`);
                 const snapshot = await get(themeRef);
@@ -852,7 +876,7 @@
 
         function initFirebase() {
             if (typeof FIREBASE_CONFIG === 'undefined') return alert(UI_TEXT.errFirebase);
-            const app = initializeApp(FIREBASE_CONFIG); db = getDatabase(app); auth = getAuth(app);
+            const app = getFirebaseApp(); db = getDatabase(app); auth = getAuth(app);
             onAuthStateChanged(auth, user => {
                 if (user) {
                     userId = user.uid; const basePath = `theme_data/${CURRENT_THEME_ID}/players`;
@@ -875,7 +899,7 @@
                 let data;
                 // 若為雲端主題，優先從 Firebase Database 抓取題目
                 if (CURRENT_THEME_CONFIG.isCloud) {
-                    const app = initializeApp(FIREBASE_CONFIG);
+                    const app = getFirebaseApp();
                     const db = getDatabase(app);
                     const qRef = ref(db, `questions/${CURRENT_THEME_ID}`);
                     const snapshot = await get(qRef);
@@ -1103,7 +1127,7 @@
                 const sq = document.createElement('div');
                 sq.className = `game-square ${gameData.map[i]?.isMustHit ? 'must-hit' : ''}`;
                 sq.style.top = c.top; sq.style.left = c.left;
-                sq.innerHTML = `<span>${gameData.map[i]?.city || (i + 1)}</span>`;
+                const sqLabel = document.createElement('span'); sqLabel.textContent = gameData.map[i]?.city || (i + 1); sq.appendChild(sqLabel);
                 const st = gameState.squareStates[i]?.status;
                 if (st === 'success') sq.classList.add('square-success'); else if (st === 'failed') sq.classList.add('square-failed');
                 sq.onclick = () => { if (gameState.gameCompleted) showReview(i); };
@@ -1114,7 +1138,7 @@
         function drawPlayer(animateHop = false) {
             let p = dom.playersLayer.querySelector('#p-self');
             if (!p) { p = document.createElement('div'); p.id = 'p-self'; p.className = 'player-piece'; dom.playersLayer.appendChild(p); }
-            p.innerHTML = `<img src="${CURRENT_THEME_CONFIG.ASSETS.AVATARS[gameState.avatar]}">`;
+            p.replaceChildren(createImg(CURRENT_THEME_CONFIG.ASSETS.AVATARS[gameState.avatar]));
             const c = CURRENT_THEME_CONFIG.BOARD_COORDINATES[gameState.currentSquare]; if (c) { p.style.top = c.top; p.style.left = c.left; }
             if (board3d && gameState.nickname) {
                 board3d.setSelfPlayer({
@@ -1137,7 +1161,7 @@
                     const s = document.createElement('div'); s.className = 'shadow-avatar'; s.style.top = c.top; s.style.left = c.left;
                     const offsetX = (parseInt(pid.substr(0, 2), 36) % 20) - 10;
                     s.style.transform = `translate(-50%, -50%) translate(${offsetX}px, 20px)`;
-                    s.innerHTML = `<img src="${avatarUrl}" onerror="this.src='./avatar_bear.png'">`;
+                    s.appendChild(createImg(avatarUrl, '', './avatar_bear.png'));
                     s.onclick = (e) => { e.stopPropagation(); showTooltip(e, p.nickname); };
                     dom.playersLayer.appendChild(s);
                 }
@@ -1168,14 +1192,14 @@
             for (let k in CURRENT_THEME_CONFIG.ASSETS.AVATARS) {
                 const btn = document.createElement('button');
                 btn.className = `w-16 h-16 rounded-full p-0.5 ring-offset-2 transition-all ${gameState.avatar === k ? 'ring-4 ring-blue-500 scale-110' : 'ring-2 ring-transparent hover:scale-105'}`;
-                btn.innerHTML = `<img src="${CURRENT_THEME_CONFIG.ASSETS.AVATARS[k]}" class="w-full h-full object-cover rounded-full bg-gray-200">`;
+                btn.appendChild(createImg(CURRENT_THEME_CONFIG.ASSETS.AVATARS[k], "w-full h-full object-cover rounded-full bg-gray-200"));
                 btn.onclick = () => { playSfx('click'); gameState.avatar = k; renderAvatars(); };
                 dom.avatarGrid.appendChild(btn);
             }
         }
         function updatePlayerInfo() {
             dom.pName.textContent = gameState.nickname; dom.pScore.textContent = gameState.score;
-            dom.pAvatarBtn.innerHTML = `<img src="${CURRENT_THEME_CONFIG.ASSETS.AVATARS[gameState.avatar]}" class="w-full h-full object-cover">`;
+            dom.pAvatarBtn.replaceChildren(createImg(CURRENT_THEME_CONFIG.ASSETS.AVATARS[gameState.avatar], "w-full h-full object-cover"));
         }
         let currentLbTab = 'live';
         function updateLeaderboard() {
@@ -1184,7 +1208,14 @@
                 .sort((a, b) => currentLbTab === 'live' ? (b.currentScore || 0) - (a.currentScore || 0) : (b.highScore || 0) - (a.highScore || 0));
             list.forEach(p => {
                 const li = document.createElement('li'); li.className = `flex items-center p-1.5 rounded-lg ${p.nickname === gameState.nickname ? 'bg-blue-100' : ''}`;
-                li.innerHTML = `<img src="${CURRENT_THEME_CONFIG.ASSETS.AVATARS[p.avatar]}" class="w-6 h-6 rounded-full mr-2 border bg-gray-200"><span class="truncate flex-1 font-bold text-gray-700 cursor-pointer" title="${p.nickname}">${p.nickname}</span><span class="font-extrabold ${currentLbTab === 'live' ? 'text-blue-600' : 'text-yellow-600'}">${currentLbTab === 'live' ? (p.currentScore || 0) : (p.highScore || 0)}</span>`;
+                // 暱稱 / 頭像 key / 分數皆來自其他玩家寫入的 Firebase 資料，一律以 textContent / 屬性設定
+                const nameEl = document.createElement('span');
+                nameEl.className = "truncate flex-1 font-bold text-gray-700 cursor-pointer";
+                nameEl.title = String(p.nickname ?? ''); nameEl.textContent = String(p.nickname ?? '');
+                const scoreEl = document.createElement('span');
+                scoreEl.className = `font-extrabold ${currentLbTab === 'live' ? 'text-blue-600' : 'text-yellow-600'}`;
+                scoreEl.textContent = String(currentLbTab === 'live' ? (p.currentScore || 0) : (p.highScore || 0));
+                li.append(createImg(CURRENT_THEME_CONFIG.ASSETS.AVATARS[p.avatar], "w-6 h-6 rounded-full mr-2 border bg-gray-200"), nameEl, scoreEl);
                 li.onclick = (e) => showTooltip(e, p.nickname); dom.lbList.appendChild(li);
             });
         }

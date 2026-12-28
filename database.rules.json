@@ -1,0 +1,65 @@
+// ============================================================================
+// DRAFT — 尚未部署、亦不可直接部署！ (Realtime Database Security Rules 草稿)
+// ----------------------------------------------------------------------------
+// 前提：教師端必須先改用「非匿名」登入 (例如 Firebase Auth Google / Email)，
+//       並在 /admins/{uid} = true 登記教師帳號（僅能由 Firebase Console 或 Admin SDK 寫入）。
+// 目前教師工具 (tool_theme_creator.html) 仍以匿名登入 + 前端 'ZBP' 代碼，
+// 若直接套用本規則，教師將無法發佈/刪除主題（會被拒絕寫入）。
+// 學生端維持匿名登入：只能讀取主題/題目，並只能寫自己的 players/{uid} 節點。
+// 詳見 SECURITY_NOTES.md。
+// ============================================================================
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "admins": {
+      // 只能透過 Console / Admin SDK 管理；前端不可讀寫
+      ".read": false,
+      ".write": false
+    },
+
+    "available_themes": {
+      ".read": true,
+      "$themeId": {
+        ".write": "auth != null && auth.token.firebase.sign_in_provider != 'anonymous' && root.child('admins').child(auth.uid).val() === true",
+        ".validate": "newData.hasChildren(['id', 'name']) && newData.child('id').val() === $themeId && newData.child('name').isString() && newData.child('name').val().length <= 200"
+      }
+    },
+
+    "themes": {
+      "$themeId": {
+        ".read": true,
+        ".write": "auth != null && auth.token.firebase.sign_in_provider != 'anonymous' && root.child('admins').child(auth.uid).val() === true"
+      }
+    },
+
+    "questions": {
+      "$themeId": {
+        ".read": true,
+        ".write": "auth != null && auth.token.firebase.sign_in_provider != 'anonymous' && root.child('admins').child(auth.uid).val() === true"
+      }
+    },
+
+    "theme_data": {
+      "$themeId": {
+        "players": {
+          // 排行榜需要讀取同主題所有玩家
+          ".read": "auth != null",
+          "$uid": {
+            // 學生 (匿名登入) 只能寫自己的節點；教師可清除
+            ".write": "auth != null && (auth.uid === $uid || (auth.token.firebase.sign_in_provider != 'anonymous' && root.child('admins').child(auth.uid).val() === true))",
+            "nickname":     { ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 30" },
+            "avatar":       { ".validate": "newData.isString() && newData.val().length <= 64" },
+            "currentSquare":{ ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() < 200" },
+            "currentScore": { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
+            "highScore":    { ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 200" },
+            "isOnline":     { ".validate": "newData.isBoolean()" },
+            "lastSeen":     { ".validate": "newData.isNumber() && newData.val() <= now + 60000" },
+            "$other":       { ".validate": false }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,29 @@
+// ============================================================================
+// DRAFT — 尚未部署、亦不可直接部署！ (Cloud Storage Security Rules 草稿)
+// 前提同 database.rules.json：教師需非匿名登入，且以 custom claim `admin == true`
+// (透過 Admin SDK setCustomUserClaims 設定) 識別。Storage 規則無法讀取 RTDB 的 /admins，
+// 因此這裡改用 custom claim；若未設定 claim，教師上傳會被拒。
+// 學生端只需讀取 (下載) 主題素材。
+// ============================================================================
+rules_version = '2';
+service firebase.storage {
+  match /b/{bucket}/o {
+    function isTeacher() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider != 'anonymous'
+        && request.auth.token.admin == true;
+    }
+
+    match /themes/{themeId}/{allPaths=**} {
+      allow read: if true;
+      allow write: if isTeacher()
+        && request.resource.size < 15 * 1024 * 1024
+        && request.resource.contentType.matches('image/.*|audio/.*|model/gltf-binary|application/octet-stream');
+      allow delete: if isTeacher();
+    }
+
+    match /{allPaths=**} {
+      allow read, write: if false;
+    }
+  }
+}
